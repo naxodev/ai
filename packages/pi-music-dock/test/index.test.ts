@@ -215,6 +215,7 @@ function setup(
 			input: string | URL | Request,
 			init?: RequestInit,
 		) => Promise<Response>;
+		artworkMode?: string;
 		tui?: TuiMainScreen;
 		collapseOnStreaming?: boolean;
 		now?: () => number;
@@ -345,6 +346,9 @@ function setup(
 	const ctx = { mode: "tui", hasUI: true, ui };
 	createMusicDock(
 		{
+			registerFlag: () => {},
+			getFlag: (key: string) =>
+				key === "music-artwork" ? extras.artworkMode : undefined,
 			registerShortcut: (_key: unknown, shortcut: any) =>
 				shortcuts.push(shortcut),
 			registerCommand: (name: string, command: any) => {
@@ -1502,4 +1506,41 @@ test.skipIf(process.platform === "win32")(
 		}
 	},
 	15_000,
+);
+
+test.each(["off", "native", "catalog", "typo"])(
+	"%s artwork respects the request policy after refresh and track replacement",
+	async (mode) => {
+		const client = new FakeClient();
+		client.artworkResult = { type: "unavailable" };
+		let requests = 0;
+		const dock = setup(async () => client, {
+			artworkMode: mode,
+			fetch: async () => {
+				requests++;
+				return Response.json({ results: [] });
+			},
+		});
+		try {
+			await dock.start();
+			// Join the mock response body processing before the manual refresh.
+			const settled = () =>
+				new Promise<void>((resolve) => setImmediate(resolve));
+			await settled();
+			await dock.command("music-artwork");
+			await settled();
+			client.emitState(player("paused", "new-track"));
+			await settled();
+			await dock.command("music");
+			expect(client.calls).toEqual(["toggle"]);
+			expect(requests).toBe(mode === "catalog" ? 3 : 0);
+			expect(client.artworkCalls).toHaveLength(mode === "off" ? 0 : 3);
+			if (mode === "off")
+				expect(dock.overlays[0]?.component.render(30).join("")).not.toContain(
+					"no artwork",
+				);
+		} finally {
+			await dock.shutdown();
+		}
+	},
 );

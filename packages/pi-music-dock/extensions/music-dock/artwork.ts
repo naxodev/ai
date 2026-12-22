@@ -44,6 +44,7 @@ export type ResolvedArtwork = {
 };
 
 export type ArtworkPresentation =
+	| { readonly kind: "off" }
 	| { readonly kind: "empty" }
 	| { readonly kind: "loading" }
 	| { readonly kind: "unavailable" }
@@ -268,6 +269,7 @@ function shouldFallbackToCatalog(presentation: ArtworkPresentation): boolean {
 }
 
 export type ResolveArtworkOptions = {
+	catalog?: boolean;
 	identity: ArtworkIdentity;
 	/** Load native artwork from the single session client. */
 	loadNative: () => Promise<ArtworkResult>;
@@ -316,7 +318,8 @@ export async function resolveArtworkPresentation(
 		nativePresentation = { kind: "unavailable" };
 	}
 
-	if (!shouldFallbackToCatalog(nativePresentation)) return nativePresentation;
+	if (options.catalog === false || !shouldFallbackToCatalog(nativePresentation))
+		return nativePresentation;
 
 	const catalog = await resolveCatalogArtwork(
 		catalogTargetFromIdentity(identity),

@@ -30,6 +30,16 @@ Read the [music session architecture field guide](../../docs/music-session-archi
 
 [`nowplaying-cli`](https://github.com/kirtan-shah/nowplaying-cli) is supported as a fallback. Some applications expose less reliable playback state through this fallback.
 
+### Artwork settings
+
+Start Pi with `pi --music-artwork native` to keep covers local. The flag overrides the shared `NAXODEV_MUSIC_ARTWORK` environment variable.
+
+- `catalog` (default) tries native artwork first. It can send the artist, title and album to iTunes Search for a fallback PNG.
+- `native` only requests local covers. Missing or unsupported covers show a placeholder.
+- `off` skips both sources and hides the cover area.
+
+An unknown value selects `native`. Manual refresh respects the same setting. Restart Pi after changing the startup option.
+
 ### Terminal image support
 
 Pi offers the shared 512 KiB native artwork capability. A legacy peer retains its smaller response budget. A rejected cover does not interrupt transport.
@@ -116,7 +126,7 @@ Shortcut constants are at the top of `extensions/music-dock/index.ts`. Edit them
 
 `pi-music-dock` publishes one status line with `ctx.ui.setStatus("music-dock", value)`. It never calls `setFooter`, so another extension may own the footer without a conflict. Its ANSI waveform avoids plain spaces because status sanitizers may collapse adjacent spaces.
 
-The side panel uses one `OverlayHandle` owned by the host widget. Clearing that widget key on reload or shutdown hides the handle and disposes the panel once. Transport commands and the status line stay unchanged whether the panel is visible, hidden, or focused.
+The host widget owns a panel and a compact chip. During streaming, the chip replaces the panel until you focus it. Clearing the widget on reload or shutdown disposes both overlays. Transport commands and the status line stay unchanged whether the panel is visible, hidden, or focused.
 
 ## Manual verification
 
@@ -128,7 +138,7 @@ Automated tests cannot confirm live macOS media state or terminal rendering. Ver
 4. Run `/music-view` and `ctrl+alt+m`; confirm toggle. Run `/music-focus`, then Space / arrows / Escape.
 5. Run `/music`, `/music-next`, and `/music-prev`; confirm controls and status reflect the shared daemon state.
 6. Try `ctrl+alt+p`, `ctrl+alt+n`, and `ctrl+alt+b`; use the slash commands if the terminal intercepts a chord. Run `/music-focus`, then use `[` and `]` to seek backward/forward ten seconds. The targets use the accepted playback snapshot projected to the current time, clamp at zero and one second before the track end, and leave playback commands to the daemon. Missing position or duration displays `Seek unavailable`. Escape returns focus to the prompt; unfocused brackets do not seek.
-7. Run `/reload`; confirm one Pi client, one overlay, and one status remain.
+7. Run `/reload`; confirm one Pi client, one visible overlay on a wide terminal, and one status remain.
 8. Keep another host connected, close Pi, and confirm the other host remains healthy.
 9. Exit the final client; confirm the daemon can complete idle shutdown and remove its owned socket artifacts.
 

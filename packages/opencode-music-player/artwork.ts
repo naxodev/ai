@@ -210,7 +210,7 @@ export async function resolveArtworkDetails(
   target: TrackIdentity,
   nativeBase64: string | null,
   legacyId = id,
-  fetcher: Fetcher = fetch,
+  fetcher: Fetcher | null = fetch,
   signal?: AbortSignal,
 ): Promise<ArtworkResolution> {
   if (signal?.aborted) return { artwork: null, duration_ms: target.duration_ms }
@@ -228,6 +228,7 @@ export async function resolveArtworkDetails(
     }
   }
 
+  if (!fetcher) return { artwork: null, duration_ms: target.duration_ms }
   const catalog = await acquireCatalogArtwork(target, {
     fetch: fetcher,
     signal,

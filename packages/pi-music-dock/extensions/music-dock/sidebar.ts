@@ -395,8 +395,10 @@ export function createMusicSidebar(
 		lines.push(line(title));
 		lines.push(border(borderLine("├", "─", "┤", inner)));
 
-		for (const artLine of renderArtwork(inner)) lines.push(line(artLine));
-		lines.push(line(""));
+		if (state.artwork.kind !== "off") {
+			for (const artLine of renderArtwork(inner)) lines.push(line(artLine));
+			lines.push(line(""));
+		}
 
 		const track = state.player?.track;
 		if (track) {

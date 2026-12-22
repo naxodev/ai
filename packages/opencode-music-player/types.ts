@@ -11,6 +11,14 @@ import {
 export type { Device, MusicError } from "@naxodev/music-core"
 export { formatMs, isMac }
 
+export type ArtworkMode = "catalog" | "native" | "off"
+
+/** Unknown settings must not send recording details to the catalog. */
+export function artworkMode(value: unknown): ArtworkMode {
+  if (value === undefined || value === "catalog") return "catalog"
+  return value === "off" ? "off" : "native"
+}
+
 export type Artwork = {
   id: string
   legacy_id?: string
@@ -42,6 +50,7 @@ export type ArtworkPresentationListener = (
 export type Track = CoreTrack & {
   artwork: Artwork | null
   artwork_loading?: boolean
+  artwork_disabled?: boolean
   /** Host-only catalog duration; never replaces daemon playback metadata. */
   artwork_duration_ms?: number
 }
@@ -155,6 +164,7 @@ export function mergePlayerSnapshot(
   if (
     !current ||
     !next ||
+    next.artwork_disabled ||
     current.name !== next.name ||
     current.artists !== next.artists ||
     current.album !== next.album ||

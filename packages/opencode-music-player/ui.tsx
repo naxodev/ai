@@ -585,33 +585,35 @@ export function SidebarPlayer(props: {
         )}
       </Show>
 
-      <box flexDirection="row" justifyContent="center">
-        <box width={24} height={12} overflow="hidden">
-          <Show
-            when={track()?.artwork}
-            fallback={
-              <box
-                width={24}
-                height={12}
-                alignItems="center"
-                justifyContent="center"
-              >
-                <text fg={theme().text.muted}>
-                  {track()
-                    ? track()?.artwork_loading
-                      ? "Loading artwork…"
-                      : "Artwork unavailable"
-                    : ""}
-                </text>
-              </box>
-            }
-          >
-            {(artwork) => (
-              <AlbumArtwork context={props.context} artwork={artwork()} />
-            )}
-          </Show>
+      <Show when={!track()?.artwork_disabled}>
+        <box flexDirection="row" justifyContent="center">
+          <box width={24} height={12} overflow="hidden">
+            <Show
+              when={track()?.artwork}
+              fallback={
+                <box
+                  width={24}
+                  height={12}
+                  alignItems="center"
+                  justifyContent="center"
+                >
+                  <text fg={theme().text.muted}>
+                    {track()
+                      ? track()?.artwork_loading
+                        ? "Loading artwork…"
+                        : "Artwork unavailable"
+                      : ""}
+                  </text>
+                </box>
+              }
+            >
+              {(artwork) => (
+                <AlbumArtwork context={props.context} artwork={artwork()} />
+              )}
+            </Show>
+          </box>
         </box>
-      </box>
+      </Show>
 
       <Show
         when={track()}

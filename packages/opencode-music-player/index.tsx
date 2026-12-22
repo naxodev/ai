@@ -4,6 +4,8 @@ import { Plugin } from "@opencode/plugin/tui"
 import { createSessionSystemMedia, openNowPlayingApp } from "./system-media.ts"
 import {
   isMac,
+  artworkMode,
+  type ArtworkMode,
   mergeArtworkCompletion,
   mergePlayerSnapshot,
   presentationDuration,
@@ -39,7 +41,7 @@ export type Controller = {
 }
 
 export type ControllerDependencies = {
-  createSessionMedia: () => SessionMedia
+  createSessionMedia: (options: { artworkMode: ArtworkMode }) => SessionMedia
 }
 
 /**
@@ -75,8 +77,13 @@ export function createController(
   context: Context,
   dependencies: ControllerDependencies = controllerDependencies,
 ): Controller {
+  const mode = artworkMode(
+    context.options?.artwork ?? process.env.NAXODEV_MUSIC_ARTWORK,
+  )
   const [session, setSessionStore] = context.storage.memory<SessionStore>(
-    "music-player.session.v6",
+    mode === "catalog"
+      ? "music-player.session.v6"
+      : `music-player.session.v6.${mode}`,
     {
       initial: {
         loading: false,
@@ -98,7 +105,7 @@ export function createController(
     }
   }
   const loadingOwner = crypto.randomUUID()
-  const media = dependencies.createSessionMedia()
+  const media = dependencies.createSessionMedia({ artworkMode: mode })
   let disposed = false
   let lifecycleGeneration = 0
   let eventDisposer: (() => void) | null = null

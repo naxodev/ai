@@ -63,6 +63,7 @@ type ClientFactory = (
 ) => Promise<ReconnectingMusicSessionClient>;
 
 type LiveSession = {
+	readonly artworkMode: "catalog" | "native" | "off";
 	readonly id: symbol;
 	active: boolean;
 	readonly ui: ExtensionContext["ui"];
@@ -141,6 +142,10 @@ export function createMusicDock(
 		...overrides,
 	};
 	let currentSession: LiveSession | null = null;
+	pi.registerFlag?.("music-artwork", {
+		type: "string",
+		description: "Artwork source: catalog (default), native, or off.",
+	});
 
 	const isLive = (session: LiveSession) =>
 		session.active && currentSession === session;
@@ -247,6 +252,7 @@ export function createMusicDock(
 		client: ReconnectingMusicSessionClient,
 		identity: ArtworkIdentity,
 	) => {
+		if (session.artworkMode === "off") return;
 		const fence = artworkFenceKey(identity);
 		abortArtwork(session);
 		const generation = ++session.artworkGeneration;
@@ -262,6 +268,7 @@ export function createMusicDock(
 			identity,
 			loadNative: () => client.artwork(identity),
 			fetch: deps.fetch,
+			catalog: session.artworkMode === "catalog",
 			signal: controller.signal,
 		}).then(
 			(presentation) => {
@@ -284,6 +291,7 @@ export function createMusicDock(
 	};
 
 	const syncArtwork = (session: LiveSession, player: PlayerState) => {
+		if (session.artworkMode === "off") return;
 		const track = player.track;
 		if (!track) {
 			clearArtwork(session);
@@ -739,7 +747,17 @@ export function createMusicDock(
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.mode !== "tui" || !ctx.hasUI) return;
 		await shutdown(currentSession);
+		const choice =
+			pi.getFlag?.("music-artwork") ?? process.env.NAXODEV_MUSIC_ARTWORK;
+		// A typo should never opt the user into external catalog queries.
+		const artworkMode =
+			choice === undefined || choice === "catalog"
+				? "catalog"
+				: choice === "off"
+					? "off"
+					: "native";
 		const session: LiveSession = {
+			artworkMode,
 			id: Symbol(),
 			active: true,
 			ui: ctx.ui,
@@ -763,7 +781,7 @@ export function createMusicDock(
 			hostMounted: false,
 			userHidden: false,
 			focused: false,
-			artwork: { kind: "empty" },
+			artwork: { kind: artworkMode === "off" ? "off" : "empty" },
 			artworkFence: undefined,
 			artworkGeneration: 0,
 			artworkAbort: undefined,
