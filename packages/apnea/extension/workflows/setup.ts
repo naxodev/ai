@@ -10,7 +10,11 @@ import {
 } from "../domain/setup.ts"
 import { ConfigError, type AppError } from "../errors.ts"
 import { ok, type ToolResult } from "../result.ts"
-import { decodeGlobalConfig, decodeProjectConfig } from "../schema/config.ts"
+import {
+  decodeGlobalConfig,
+  decodeProjectConfig,
+  type ProjectConfigSchema,
+} from "../schema/config.ts"
 import { FileSystem } from "../services/file-system.ts"
 
 export type SetupParams = {
@@ -132,6 +136,7 @@ export const setupWorkflow = (
     const serialized = `${JSON.stringify(globalConfig, null, 2)}\n`
 
     let projectPath: string | null = null
+    let project: typeof ProjectConfigSchema.Type = {}
     if (params.project) {
       const pPath = projectConfigPath(root)
       if (yield* fs.projectPathExists(root, pPath)) {
@@ -147,6 +152,7 @@ export const setupWorkflow = (
         }
         const decoded = decodeProjectConfig(parsed)
         if (Result.isFailure(decoded)) return yield* decoded.failure
+        project = decoded.success
       }
       projectPath = pPath
     }
@@ -154,8 +160,11 @@ export const setupWorkflow = (
     yield* fs.writeTrustedGlobalFile(trustedHome, gPath, serialized)
 
     if (projectPath) {
-      // project: roles only — never cmd
-      const projectCfg = { roles: pickRoles(has) }
+      // Only carry forward the validated overlay. Launch commands stay global.
+      const projectCfg = {
+        ...project,
+        roles: { ...pickRoles(has), ...(!force && project.roles) },
+      }
       yield* fs.writeProjectFile(
         root,
         projectPath,

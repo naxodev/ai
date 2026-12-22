@@ -123,6 +123,39 @@ describe("setupWorkflow (fake FileSystem)", () => {
     },
   )
 
+  itEffect(
+    "repeating project setup preserves custom roles, review limits and timeouts",
+    () => {
+      const target = projectConfigPath(ROOT)
+      const original = {
+        roles: { coder: { profile: "custom" } },
+        review_round_cap: 7,
+        timeouts_ms: { coding: 90_000, verify: 70_000 },
+        isolation: "shared_cwd",
+      }
+      const fake = makeFakeFileSystem({
+        [target]: JSON.stringify(original),
+        [globalConfigPath()]: JSON.stringify({
+          profiles: { custom: { cmd_interactive: ["pi"] } },
+        }),
+      })
+      return Effect.gen(function* () {
+        const deps = fakeDeps({ onPath: onPathFrom({ codex: true }) })
+        for (let pass = 0; pass < 2; pass++) {
+          yield* setupWorkflow({ project: true }, ROOT, deps)
+          const updated = JSON.parse(fake.files.get(target)!)
+          expect(updated).toMatchObject(original)
+          expect(updated.roles.reviewer.profile).toBe("codex")
+        }
+        yield* setupWorkflow({ project: true, force: true }, ROOT, deps)
+        expect(JSON.parse(fake.files.get(target)!)).toMatchObject({
+          ...original,
+          roles: { coder: { profile: "codex" } },
+        })
+      }).pipe(Effect.provide(fake.layer))
+    },
+  )
+
   itEffect("project omitted: no project file written, project:null", () => {
     const fsFake = makeFakeFileSystem()
     const { layer } = workflowLayer(fsFake)

@@ -158,7 +158,7 @@ Workers still share repository access; namespaces do not sandbox arbitrary write
 
 Setup never silently destroys malformed JSON. Without `--force`, malformed existing global JSON
 is left byte-for-byte unchanged and setup refuses. `--force` atomically replaces it and reports
-the replacement. Malformed existing project config always fails closed.
+the replacement. Project setup fills missing role bindings and preserves review limits and timeouts. Use `--project --force` to replace both project bindings and global profiles. Malformed existing project config always fails closed.
 
 After upgrading from a version with floating panes, old copied
 `~/.config/apnea/herdr-plugin` files are inert. Apnea does not unlink or delete them; remove that
