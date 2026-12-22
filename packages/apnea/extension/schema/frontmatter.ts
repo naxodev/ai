@@ -1,5 +1,5 @@
 import { Result, Schema } from "effect"
-import { isCompleteArtifact } from "../domain/frontmatter.ts"
+import { asVerdict, isCompleteArtifact } from "../domain/frontmatter.ts"
 import {
   stepAfterArtifact,
   type DispatchKind,
@@ -52,11 +52,27 @@ export function validateArtifactCompletion(
   artifact = "artifact",
 ): Result.Result<AcceptedArtifactCompletion | null, ArtifactInvalid> {
   const requireVerdict = kind === "plan_review" || kind === "code_review"
+  // A writer can finish the header before publishing the actual work.
+  if (!fm?.body.trim()) return Result.succeed(null)
+  if (
+    fm.status === "done" &&
+    requireVerdict &&
+    fm.verdict !== undefined &&
+    !asVerdict(fm.verdict)
+  ) {
+    return Result.fail(
+      new ArtifactInvalid({
+        artifact,
+        message:
+          "verdict must be APPROVED or CHANGES_REQUIRED on its own line. Put explanations in the body.",
+      }),
+    )
+  }
   if (!isCompleteArtifact(fm, { requireVerdict })) return Result.succeed(null)
 
   if (
-    fm!.rework !== undefined &&
-    (kind !== "code_review" || fm!.verdict !== "CHANGES_REQUIRED")
+    fm.rework !== undefined &&
+    (kind !== "code_review" || fm.verdict !== "CHANGES_REQUIRED")
   ) {
     return Result.fail(
       new ArtifactInvalid({
@@ -69,17 +85,17 @@ export function validateArtifactCompletion(
 
   const decoded = decodeFrontMatterResult(
     {
-      status: fm!.status,
-      ...(requireVerdict ? { verdict: fm!.verdict } : {}),
-      nits: fm!.nits,
-      ...(kind === "code_review" && fm!.rework ? { rework: fm!.rework } : {}),
+      status: fm.status,
+      ...(requireVerdict ? { verdict: fm.verdict } : {}),
+      nits: fm.nits,
+      ...(kind === "code_review" && fm.rework ? { rework: fm.rework } : {}),
     },
     artifact,
   )
   if (Result.isFailure(decoded)) return Result.fail(decoded.failure)
 
   const rework = kind === "code_review" ? decoded.success.rework : undefined
-  const next = stepAfterArtifact(kind, fm!.verdict, rework)
+  const next = stepAfterArtifact(kind, fm.verdict, rework)
   if (typeof next === "object") {
     return Result.fail(new ArtifactInvalid({ artifact, message: next.error }))
   }

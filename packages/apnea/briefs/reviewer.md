@@ -10,18 +10,40 @@ Read `plan.md` (path in task). Check:
 - verify commands look sane (not `rm -rf`, not empty)
 - scope is coherent; missing risks called out
 
-Write the tasked artifact with:
+Write the findings in order of severity. Use one of these examples and replace the body with your actual review. Keep field values free of inline comments.
+
+Approve a plan or a phase. Omit `nits` when there are none.
 
 ```yaml
 ---
 status: done
-verdict: APPROVED # or CHANGES_REQUIRED
-nits: | # optional; only with APPROVED
-  ...
+verdict: APPROVED
+nits: |
+  Rename the helper for clarity.
 ---
+The submitted work meets the acceptance checks.
 ```
 
-Body: findings, ordered by severity.
+Request plan revisions or code fixes.
+
+```yaml
+---
+status: done
+verdict: CHANGES_REQUIRED
+---
+Add a check for the empty input case.
+```
+
+Request a revised phase package during code review only.
+
+```yaml
+---
+status: done
+verdict: CHANGES_REQUIRED
+rework: phase_package
+---
+The phase package omits an approved acceptance check.
+```
 
 ## Code review
 

@@ -34,6 +34,7 @@ x
     const fm = parseFrontMatter(`---
 status: done
 ---
+A plan is ready.
 `)
     expect(isCompleteArtifact(fm, { requireVerdict: true })).toBe(false)
     expect(isCompleteArtifact(fm)).toBe(true)

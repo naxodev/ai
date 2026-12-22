@@ -84,6 +84,8 @@ Write **exactly**:
 
 Front-matter must include \`status: done\`. Review artifacts also need \`verdict: APPROVED | CHANGES_REQUIRED\` and optional \`nits\`. A code-review \`CHANGES_REQUIRED\` may use \`rework: code | phase_package\`; absent means code.
 
+Write a nonempty body. Write the complete artifact to a temporary file in the same directory, then rename it to the required path. Do not add comments to field values.
+
 ## Details
 
 ${opts.extra}

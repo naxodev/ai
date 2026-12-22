@@ -236,6 +236,43 @@ function harness(
 }
 
 describe("waitWorkflow (fake layers + TestClock)", () => {
+  itEffect(
+    "a header-only file cannot mask a worker that exited before writing its result",
+    () => {
+      const artifact = ".apnea/artifacts/plan.md"
+      const fs = seedFs(
+        baseState({
+          pending_artifact: artifact,
+          pending_role: "planner",
+          pending_pane_id: "pane-1",
+          pending_started_at: 0,
+          pending_deadline_ms: 900_000,
+        }),
+        {
+          [`${ROOT}/${artifact}`]: "---\nstatus: done\n---\n",
+        },
+      )
+      const { layer } = layerOf(fs, {
+        herdr: {
+          enabled: true,
+          pane: () => ({ ok: true, agent_status: "idle" }),
+          foreground: ["zsh"],
+        },
+      })
+      return Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          waitWorkflow({ poll_ms: 1000 }, ROOT),
+        )
+        yield* TestClock.adjust(90_000)
+        const result = yield* Effect.result(Fiber.join(fiber))
+        expect(expectFailure(result, "HerdrError").message).toContain(
+          "harness exited",
+        )
+        expect(savedState(fs).pending_artifact).toBe(artifact)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
   itEffect("oversized wait artifact fails as ArtifactInvalid", () => {
     const artifact = ".apnea/artifacts/plan.md"
     const state = baseState({

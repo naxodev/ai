@@ -56,7 +56,7 @@ export function isCompleteArtifact(
   fm: FrontMatter | null,
   opts: { requireVerdict?: boolean } = {},
 ): boolean {
-  if (!fm || fm.status !== "done") return false
+  if (!fm || fm.status !== "done" || !fm.body.trim()) return false
   if (opts.requireVerdict) {
     return fm.verdict === "APPROVED" || fm.verdict === "CHANGES_REQUIRED"
   }

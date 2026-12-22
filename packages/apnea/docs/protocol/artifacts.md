@@ -38,6 +38,8 @@ state. State and artifacts must be regular UTF-8 files no larger than 1 MiB.
 
 ## Front-matter schema
 
+Write the header and a nonempty body to a temporary file next to the target. Rename the complete file into place. A header alone is incomplete. Put explanations in the body because inline comments become part of the field value.
+
 Required on every role-produced artifact:
 
 | Field    | Values                  |
