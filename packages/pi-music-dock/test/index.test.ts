@@ -9,7 +9,11 @@ import type {
 	ReconnectingMusicSessionClientOptions,
 	RevisionedState,
 } from "@naxodev/music-core";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+	visibleWidth,
+	TuiMainScreen,
+	type Terminal,
+} from "@earendil-works/pi-tui";
 import {
 	createMusicDock,
 	musicChipOverlayContract,
@@ -204,6 +208,7 @@ function setup(
 			input: string | URL | Request,
 			init?: RequestInit,
 		) => Promise<Response>;
+		tui?: TuiMainScreen;
 		collapseOnStreaming?: boolean;
 		now?: () => number;
 	} = {},
@@ -254,8 +259,7 @@ function setup(
 				return handle.hidden;
 			},
 			focus() {
-				handle.focused = true;
-				handle.hidden = false;
+				if (!handle.hidden) handle.focused = true;
 			},
 			unfocus() {
 				handle.focused = false;
@@ -325,7 +329,7 @@ function setup(
 				hosts.delete(key);
 			}
 			if (content === undefined) return;
-			const component = content(tui, ui.theme);
+			const component = content(extras.tui ?? tui, ui.theme);
 			hosts.set(key, { key, component, disposeCalls: 0 });
 		},
 		// Intentionally no custom() — persistent panel must not use it.
@@ -1397,4 +1401,34 @@ test("collapseOnStreaming:false keeps the full panel mounted during streaming", 
 	await dock.fireEvent("agent_end");
 	expect(panelOverlay!.handle.hidden).toBe(false);
 	await dock.shutdown();
+});
+
+test("one focus command reaches the real Pi panel while streaming and Escape restores the editor", async () => {
+	const terminal = { columns: 110, rows: 40, hideCursor() {}, write() {} };
+	const tui = new TuiMainScreen(terminal as unknown as Terminal);
+	tui.requestRender = () => {};
+	const editor = { render: () => [], invalidate() {} };
+	tui.setFocus(editor);
+	const client = new FakeClient();
+	const dock = setup(async () => client, { tui });
+	try {
+		await dock.start();
+		await flush();
+		await dock.fireEvent("agent_start");
+		expect(tui.getFocusedComponent()).toBe(editor);
+		await dock.command("music-focus");
+		const panel = tui.getFocusedComponent();
+		expect(panel).not.toBe(editor);
+		panel?.handleInput?.(" ");
+		await flush();
+		expect(client.calls).toEqual(["toggle"]);
+		panel?.handleInput?.("\x1b");
+		expect(tui.getFocusedComponent()).toBe(editor);
+		terminal.columns = 60;
+		await dock.command("music-focus");
+		expect(tui.getFocusedComponent()).toBe(editor);
+		expect(dock.notifications.at(-1)).toContain("80 columns");
+	} finally {
+		await dock.shutdown();
+	}
 });

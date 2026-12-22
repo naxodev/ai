@@ -552,19 +552,27 @@ export function createMusicDock(
 
 	const focusSidebar = (session: LiveSession) => {
 		if (!isLive(session) || !session.overlayHandle) return;
-		if (session.userHidden) {
-			session.userHidden = false;
-			session.overlayHandle.setHidden(false);
-		}
+		const wasHidden = session.userHidden;
+		session.userHidden = false;
+		// Pi ignores focus requests on hidden overlays. Expand first and check
+		// the handle before telling the panel that it owns keyboard input.
 		session.focused = true;
-		pushSidebar(session, { focused: true, hiddenByUser: false });
+		applyVisibility(session);
 		try {
 			session.overlayHandle.focus();
+			session.focused = session.overlayHandle.isFocused();
 		} catch {
-			// ignore
+			session.focused = false;
 		}
-		// Focus expands a streaming-collapsed panel for keyboard transport.
-		applyVisibility(session);
+		if (!session.focused) {
+			session.userHidden = wasHidden;
+			applyVisibility(session);
+			session.ui.notify(
+				`Music panel could not take focus. Use a terminal at least ${SIDEBAR_MIN_COLS} columns wide.`,
+				"info",
+			);
+		}
+		pushSidebar(session);
 	};
 
 	const toggleSidebar = (session: LiveSession) => {
