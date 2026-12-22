@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { sameTrackIdentity } from "@naxodev/music-core"
 import { Plugin } from "@opencode/plugin/tui"
 import { createSessionSystemMedia, openNowPlayingApp } from "./system-media.ts"
 import {
@@ -7,6 +8,7 @@ import {
   mergePlayerSnapshot,
   presentationDuration,
   type SessionMedia,
+  type Track,
 } from "./types.ts"
 import {
   CompactPlayer,
@@ -18,6 +20,7 @@ import {
 type Context = Plugin.Context
 type SessionStore = UiState & { loadingOwners?: string[] }
 type SeekIntent = {
+  readonly track: Track
   positionMs: number
   resolves: Array<() => void>
 }
@@ -193,6 +196,11 @@ export function createController(
     })
   }
 
+  const cancelQueuedSeek = () => {
+    const queued = latestSeek
+    latestSeek = null
+    queued?.resolves.splice(0).forEach((resolve) => resolve())
+  }
   const runSeek = (intent: SeekIntent) => {
     activeSeek = intent
     // runCommand owns transport errors and disposal settles queued callers.
@@ -205,8 +213,20 @@ export function createController(
         intent.resolves = []
         const next = latestSeek
         latestSeek = null
-        if (isActive() && next) runSeek(next)
-        else next?.resolves.splice(0).forEach((resolve) => resolve())
+        if (!next) return
+        const track = session.player?.track
+        const position = seekTarget(
+          next.positionMs,
+          presentationDuration(track),
+        )
+        if (
+          isActive() &&
+          track &&
+          sameTrackIdentity(next.track, track) &&
+          position !== null
+        )
+          runSeek({ ...next, positionMs: position })
+        else next.resolves.splice(0).forEach((resolve) => resolve())
       },
     ).catch((error) => {
       console.error("Failed to start music seek", error)
@@ -237,19 +257,27 @@ export function createController(
       positionMs,
       presentationDuration(session.player?.track),
     )
-    if (!session.player?.track || target === null || !isActive())
-      return Promise.resolve()
+    const track = session.player?.track
+    if (!track || target === null || !isActive()) return Promise.resolve()
     return new Promise<void>((resolve) => {
       if (activeSeek) {
         if (latestSeek) {
           latestSeek.positionMs = target
           latestSeek.resolves.push(resolve)
         } else {
-          latestSeek = { positionMs: target, resolves: [resolve] }
+          latestSeek = {
+            track: { ...track, artwork: null },
+            positionMs: target,
+            resolves: [resolve],
+          }
         }
         return
       }
-      runSeek({ positionMs: target, resolves: [resolve] })
+      runSeek({
+        track: { ...track, artwork: null },
+        positionMs: target,
+        resolves: [resolve],
+      })
     })
   }
 
@@ -257,6 +285,9 @@ export function createController(
     if (!isActive()) return
     if (event?.type === "snapshot") {
       receivedSnapshot = true
+      const next = event.state.track
+      if (latestSeek && (!next || !sameTrackIdentity(latestSeek.track, next)))
+        cancelQueuedSeek()
       setSession((draft) => {
         draft.player = mergePlayerSnapshot(draft.player, event.state)
       })
@@ -268,10 +299,7 @@ export function createController(
       // takes precedence over provider status, and clearing it restores the
       // latest daemon lifecycle state without requiring a repeated event.
       setLifecycleError(event.message, event.source)
-      if (event.message !== null && latestSeek) {
-        latestSeek.resolves.splice(0).forEach((resolve) => resolve())
-        latestSeek = null
-      }
+      if (event.message !== null) cancelQueuedSeek()
     }
   })
   presentationDisposer = media.subscribePresentation((event) => {
@@ -326,8 +354,7 @@ export function createController(
       eventDisposer = null
       presentationDisposer?.()
       presentationDisposer = null
-      latestSeek?.resolves.splice(0).forEach((resolve) => resolve())
-      latestSeek = null
+      cancelQueuedSeek()
       activeSeek?.resolves.splice(0).forEach((resolve) => resolve())
       activeSeek = null
       for (const resolve of [...pending]) settle(resolve)

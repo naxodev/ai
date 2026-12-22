@@ -19,7 +19,7 @@ import {
   type MusicChangeEvent,
   type PlayerState,
 } from "../types.ts"
-import { mergePlayer } from "../reconcile.ts"
+import { mergePlayer, sameTrackIdentity } from "../reconcile.ts"
 import { MusicSessionConfig } from "./config.ts"
 import { encodeFrame, LEGACY_MAX_FRAME_BYTES } from "./framing.ts"
 import { decodeArtworkResult, decodeServerFrame } from "./protocol.ts"
@@ -36,12 +36,17 @@ import { ProviderError, SessionProvider } from "./provider.ts"
 export type CommandResult = { readonly action: TransportAction }
 type CommandCode = Extract<
   ProtocolErrorCode,
-  "SERVER_BUSY" | "DISPOSED" | "PROVIDER_FAILURE" | "INDETERMINATE_COMMAND"
+  | "SERVER_BUSY"
+  | "DISPOSED"
+  | "PROVIDER_FAILURE"
+  | "INDETERMINATE_COMMAND"
+  | "INVALID_SEEK"
 >
 export class SessionCommandError extends Schema.TaggedError<SessionCommandError>()(
   "MusicSession.CommandError",
   {
     code: Schema.Literals([
+      "INVALID_SEEK",
       "SERVER_BUSY",
       "DISPOSED",
       "PROVIDER_FAILURE",
@@ -128,10 +133,17 @@ type ArtworkAdmission =
     }
   | { readonly type: "busy" }
 type Job = {
+  readonly seekTrack?: PlayerState["track"]
   readonly action: TransportAction
   readonly positionMs?: number
   readonly result: Deferred.Deferred<CommandResult, SessionCommandError>
 }
+function matchesSeek(job: Job, track: PlayerState["track"]) {
+  return job.seekTrack && track
+    ? sameTrackIdentity(job.seekTrack, track)
+    : job.seekTrack === track
+}
+
 const instanceId = () => `music-session-${Math.random().toString(36).slice(2)}`
 
 const samePlayerState = (left: PlayerState, right: PlayerState) =>
@@ -497,6 +509,18 @@ export const layer = Layer.effect(
           active: job,
         }))
         const snapshot = yield* SubscriptionRef.get(stateRef)
+        if (job.action === "seek" && !matchesSeek(job, snapshot.state.track)) {
+          yield* Deferred.fail(
+            job.result,
+            commandError(
+              "INVALID_SEEK",
+              "seek",
+              "The recording changed before the seek could run.",
+            ),
+          )
+          yield* removePending(job)
+          return
+        }
         const action =
           job.action === "toggle"
             ? snapshot.state.is_playing
@@ -543,6 +567,7 @@ export const layer = Layer.effect(
           ])
         if (action === "seek")
           yield* SubscriptionRef.modify(stateRef, (current) => {
+            if (!matchesSeek(job, current.state.track)) return [false, current]
             const requested = Math.max(0, job.positionMs ?? 0)
             const duration = current.state.track?.duration_ms
             return [
@@ -788,10 +813,14 @@ export const layer = Layer.effect(
       positionMs?: number,
     ) {
       const result = yield* Deferred.make<CommandResult, SessionCommandError>()
-      const job: Job =
-        positionMs === undefined
-          ? { action, result }
-          : { action, positionMs, result }
+      const job: Job = {
+        action,
+        result,
+        ...(positionMs === undefined ? {} : { positionMs }),
+        ...(action === "seek"
+          ? { seekTrack: (yield* SubscriptionRef.get(stateRef)).state.track }
+          : {}),
+      }
       // Register before offering. Scope closure can therefore settle this
       // caller even if it races queue shutdown or a fast worker completion.
       // Admission and lifecycle enrollment share the explicit command bound:

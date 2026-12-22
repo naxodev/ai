@@ -40,6 +40,10 @@ Rapid activations remain separate queued commands. Two successful toggles with n
 
 Command acknowledgements settle loading and error feedback. Hosts update playback presentation from revisioned state snapshots, not from acknowledgements or local click counts. A failed toggle does not project a successful state change. Disconnected commands fail rather than replaying after reconnect. Explicit `play()` and `pause()` remain available for callers that need a specific action.
 
+### Seek ownership
+
+The daemon checks the recording again before issuing a queued seek. A track change rejects a stale request with `INVALID_SEEK`. An acknowledgment for a seek already sent to the provider cannot move the new track's displayed position. Provider commands already issued cannot be recalled.
+
 ### Host-side catalog artwork
 
 `acquireCatalogArtwork(target, options)` runs in the host process. It returns bounded image bytes and matched duration, or an `unavailable`, `exhausted`, or `aborted` outcome. It does not modify daemon playback state, decode images, or cache presentation.

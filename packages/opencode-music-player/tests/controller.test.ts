@@ -768,3 +768,28 @@ test("disposal settles callers and fences held command and late state", async ()
   expect(view.session.player).toBe(before)
   expect(view.session.loading).toBeFalse()
 })
+
+test.each(["B", "idle", "A"])(
+  "a pending seek belongs to its recording across a snapshot for %s",
+  async (name) => {
+    const { client, calls } = createClient()
+    const view = harness(client)
+    await flush()
+    const gate = deferred<void>()
+    client.gate = gate.promise
+    const first = view.controller.seek(10_000)
+    await flush()
+    const pending = view.controller.seek(120_000)
+    const last = view.controller.seek(140_000)
+    const next = player(name)
+    if (next.track) next.track.duration_ms = name === "B" ? 50_000 : 181_000
+    client.emitState(next)
+    gate.resolve()
+    await Promise.all([first, pending, last])
+    expect(calls).toEqual(
+      name === "A" ? ["seek:10000", "seek:140000"] : ["seek:10000"],
+    )
+    expect(view.session.loading).toBeFalse()
+    view.controller.dispose()
+  },
+)
