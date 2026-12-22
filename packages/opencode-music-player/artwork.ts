@@ -19,6 +19,10 @@ export {
 } from "@naxodev/music-core"
 
 const MAX_CONVERTED_PNG_BYTES = 1_000_000
+// 24 columns at 20 px per cell. Even uncompressed 8-bit RGBA fits the PNG budget.
+const MAX_NATIVE_EDGE = 480
+const SMALL_NATIVE_EDGE = 300
+const CATALOG_EDGE = 600
 const MAX_IMAGE_DIMENSION = 4_096
 const MAX_IMAGE_PIXELS = 12_000_000
 const CONVERSION_TIMEOUT_MS = 3_000
@@ -27,7 +31,7 @@ export function selectArtworkUrl(
   target: TrackIdentity,
   results: import("@naxodev/music-core").CatalogTrack[],
 ): string | null {
-  return selectCatalogResolution(target, results).artworkUrl
+  return selectCatalogResolution(target, results, CATALOG_EDGE).artworkUrl
 }
 
 export function imageDimensionsAreSafe(width: number, height: number): boolean {
@@ -90,13 +94,12 @@ function dimensionsFromSips(
 
 async function fitPng(
   bytes: Uint8Array,
-  size: number,
+  kind: "native" | "thumbnail",
 ): Promise<Uint8Array | null> {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_ARTWORK_BYTES)
     return null
   const dir = await mkdtemp(join(tmpdir(), "opencode-music-art-"))
   const input = join(dir, "input")
-  const output = join(dir, "art.png")
   try {
     await Bun.write(input, bytes)
     const inspected = await runCommandWithTimeout(
@@ -108,29 +111,39 @@ async function fitPng(
       return null
     }
 
-    const scale = size / Math.max(dimensions.width, dimensions.height)
-    const width = Math.max(1, Math.round(dimensions.width * scale))
-    const height = Math.max(1, Math.round(dimensions.height * scale))
+    const edge = Math.max(dimensions.width, dimensions.height)
+    const target = kind === "thumbnail" ? 24 : Math.min(edge, MAX_NATIVE_EDGE)
+    // A 16-bit PNG can exceed the byte budget. Retry once at the old size.
+    const sizes =
+      target > SMALL_NATIVE_EDGE ? [target, SMALL_NATIVE_EDGE] : [target]
+    for (const size of sizes) {
+      const output = join(dir, `art-${size}.png`)
+      const scale = size / edge
+      const width = Math.max(1, Math.round(dimensions.width * scale))
+      const height = Math.max(1, Math.round(dimensions.height * scale))
 
-    const converted = await runCommandWithTimeout(
-      [
-        "sips",
-        "-z",
-        String(height),
-        String(width),
-        "-s",
-        "format",
-        "png",
-        input,
-        "--out",
-        output,
-      ],
-      CONVERSION_TIMEOUT_MS,
-    )
-    if (converted.timed_out || converted.code !== 0) return null
-    const file = Bun.file(output)
-    if (file.size === 0 || file.size > MAX_CONVERTED_PNG_BYTES) return null
-    return new Uint8Array(await file.arrayBuffer())
+      const converted = await runCommandWithTimeout(
+        [
+          "sips",
+          "-z",
+          String(height),
+          String(width),
+          "-s",
+          "format",
+          "png",
+          input,
+          "--out",
+          output,
+        ],
+        CONVERSION_TIMEOUT_MS,
+      )
+      if (converted.timed_out || converted.code !== 0) return null
+      const file = Bun.file(output)
+      if (file.size === 0) return null
+      if (file.size <= MAX_CONVERTED_PNG_BYTES)
+        return new Uint8Array(await file.arrayBuffer())
+    }
+    return null
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -175,6 +188,23 @@ export type ArtworkResolution = {
   duration_ms: number
 }
 
+async function prepareArtwork(
+  id: string,
+  legacyId: string,
+  bytes: Uint8Array,
+): Promise<Artwork | null> {
+  const png = await fitPng(bytes, "native")
+  if (!png) return null
+  const thumbnail = await fitPng(png, "thumbnail")
+  if (!thumbnail) return null
+  return {
+    id,
+    legacy_id: legacyId,
+    png_base64: Buffer.from(png).toString("base64"),
+    ...presentation(thumbnail),
+  }
+}
+
 export async function resolveArtworkDetails(
   id: string,
   target: TrackIdentity,
@@ -184,34 +214,15 @@ export async function resolveArtworkDetails(
   signal?: AbortSignal,
 ): Promise<ArtworkResolution> {
   if (signal?.aborted) return { artwork: null, duration_ms: target.duration_ms }
-  const candidates: Uint8Array[] = []
-  if (nativeBase64) {
+  const maxBase64Length = Math.ceil(MAX_ARTWORK_BYTES / 3) * 4
+  if (nativeBase64 && nativeBase64.length <= maxBase64Length) {
     try {
-      const maxBase64Length = Math.ceil(MAX_ARTWORK_BYTES / 3) * 4
-      if (nativeBase64.length <= maxBase64Length) {
-        const bytes = new Uint8Array(Buffer.from(nativeBase64, "base64"))
-        if (bytes.byteLength <= MAX_ARTWORK_BYTES) candidates.push(bytes)
-      }
-    } catch {
-      // Invalid system metadata falls through to the catalog lookup.
-    }
-  }
-
-  for (const bytes of candidates) {
-    try {
-      const nativePng = await fitPng(bytes, 300)
-      const thumbnail = nativePng ? await fitPng(nativePng, 24) : null
-      if (nativePng && thumbnail) {
-        return {
-          artwork: {
-            id,
-            legacy_id: legacyId,
-            png_base64: Buffer.from(nativePng).toString("base64"),
-            ...presentation(thumbnail),
-          },
-          duration_ms: target.duration_ms,
-        }
-      }
+      const artwork = await prepareArtwork(
+        id,
+        legacyId,
+        Buffer.from(nativeBase64, "base64"),
+      )
+      if (artwork) return { artwork, duration_ms: target.duration_ms }
     } catch {
       // Try the catalog when an app publishes unsupported artwork data.
     }
@@ -220,28 +231,17 @@ export async function resolveArtworkDetails(
   const catalog = await acquireCatalogArtwork(target, {
     fetch: fetcher,
     signal,
+    size: CATALOG_EDGE,
   })
-  if (catalog.kind !== "available" || signal?.aborted)
+  if (catalog.kind !== "available" || !catalog.bytes || signal?.aborted)
     return {
       artwork: null,
       duration_ms: catalog.duration_ms ?? target.duration_ms,
     }
-  if (!catalog.bytes) {
-    return { artwork: null, duration_ms: catalog.duration_ms }
-  }
+
   try {
-    const nativePng = await fitPng(catalog.bytes, 300)
-    const thumbnail = nativePng ? await fitPng(nativePng, 24) : null
-    if (!nativePng || !thumbnail) {
-      return { artwork: null, duration_ms: catalog.duration_ms }
-    }
     return {
-      artwork: {
-        id,
-        legacy_id: legacyId,
-        png_base64: Buffer.from(nativePng).toString("base64"),
-        ...presentation(thumbnail),
-      },
+      artwork: await prepareArtwork(id, legacyId, catalog.bytes),
       duration_ms: catalog.duration_ms,
     }
   } catch {

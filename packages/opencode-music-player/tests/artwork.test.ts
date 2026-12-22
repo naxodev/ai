@@ -38,7 +38,7 @@ describe("artwork catalog matching", () => {
           artworkUrl100: "https://example.com/original/100x100bb.jpg",
         },
       ]),
-    ).toBe("https://example.com/original/300x300bb.jpg")
+    ).toBe("https://example.com/original/600x600bb.jpg")
   })
 
   test("rejects results for another artist", () => {
@@ -96,13 +96,13 @@ describe("artwork catalog matching", () => {
         { title: "Song", artist: "Artist", album: "", duration_ms: 180_000 },
         [result],
       ),
-    ).toBe("https://example.com/wrong/300x300bb.jpg")
+    ).toBe("https://example.com/wrong/600x600bb.jpg")
     expect(
       selectArtworkUrl(
         { title: "Song", artist: "Artist", album: "Album", duration_ms: 0 },
         [result],
       ),
-    ).toBe("https://example.com/wrong/300x300bb.jpg")
+    ).toBe("https://example.com/wrong/600x600bb.jpg")
     expect(
       selectCatalogTrack(
         { title: "Song", artist: "Artist", album: "", duration_ms: 0 },
@@ -161,7 +161,7 @@ describe("artwork catalog matching", () => {
           artworkUrl100: "https://example.com/original/100x100bb.jpg",
         },
       ]),
-    ).toBe("https://example.com/original/300x300bb.jpg")
+    ).toBe("https://example.com/original/600x600bb.jpg")
     expect(
       selectCatalogTrack(sparse, [
         candidate(180_000, "original"),
@@ -342,6 +342,89 @@ describe("artwork conversion boundaries", () => {
     expect(pngDimensions(oversized.toString("base64"))).toBeNull()
   })
 
+  async function convertCover(source: "native" | "catalog", bytes: Buffer) {
+    const urls: string[] = []
+    const target = {
+      title: "Song",
+      artist: "Artist",
+      album: "",
+      duration_ms: 1_000,
+    }
+    const result = await resolveArtworkDetails(
+      source,
+      target,
+      source === "native" ? bytes.toString("base64") : null,
+      undefined,
+      async (url) => {
+        urls.push(String(url))
+        return urls.length === 1
+          ? Response.json({
+              results: [
+                {
+                  trackName: target.title,
+                  artistName: target.artist,
+                  trackTimeMillis: target.duration_ms,
+                  artworkUrl100: "https://is1-ssl.mzstatic.com/100x100bb.png",
+                },
+              ],
+            })
+          : new Response(new Uint8Array(bytes))
+      },
+    )
+    expect(urls).toHaveLength(source === "native" ? 0 : 2)
+    if (source === "catalog") expect(urls[1]).toEndWith("/600x600bb.png")
+    if (!result.artwork) throw new Error("missing cover")
+    const png = Buffer.from(result.artwork.png_base64, "base64")
+    expect(png.byteLength).toBeLessThanOrEqual(1_000_000)
+    return { image: PNG.sync.read(png), cells: result.artwork.cells }
+  }
+
+  test.skipIf(process.platform !== "darwin")(
+    "high-density sidebars preserve fine stripes in native and catalog covers",
+    async () => {
+      // Two-pixel stripes give 319 edges. A 300 px intermediate loses detail
+      // even if a later resize brings the PNG back to the right dimensions.
+      const source = new PNG({ width: 640, height: 640 })
+      for (let offset = 0; offset < source.data.length; offset += 4) {
+        const x = (offset / 4) % source.width
+        source.data.writeUInt32BE(x % 4 < 2 ? 0x000000ff : 0xffffffff, offset)
+      }
+      const bytes = PNG.sync.write(source)
+      for (const origin of ["native", "catalog"] as const) {
+        const { image, cells } = await convertCover(origin, bytes)
+        // A 24 × 12 slot with 20 × 38 pixel cells fits a 456 px square.
+        expect(image.width).toBeGreaterThanOrEqual(456)
+        expect(image.height).toBe(image.width)
+        const bright = (x: number) => image.data[x * 4]! >= 128
+        let edges = 0
+        for (let x = 1; x < image.width; x++) {
+          if (bright(x) !== bright(x - 1)) edges++
+        }
+        expect(edges).toBeGreaterThan(300)
+        expect(cells).toHaveLength(12)
+        expect(cells[0]).toHaveLength(24)
+      }
+    },
+  )
+
+  test.skipIf(process.platform !== "darwin")(
+    "a 16-bit cover that exceeds the PNG budget still gets a bounded native image",
+    async () => {
+      // A same-size sips conversion can retain all 16 bits per channel.
+      const image = new PNG({ width: 480, height: 480 })
+      image.data = Buffer.alloc(image.width * image.height * 8)
+      let seed = 123
+      for (let offset = 0; offset < image.data.length; offset += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        image.data.writeUInt32LE(seed, offset)
+      }
+      const bytes = PNG.sync.write(image, { bitDepth: 16 })
+      expect(bytes.byteLength).toBeGreaterThan(1_000_000)
+      const { image: converted } = await convertCover("catalog", bytes)
+      expect(converted.width).toBeGreaterThanOrEqual(300)
+    },
+  )
+
   test.skipIf(process.platform !== "darwin")(
     "thin native and catalog covers keep at least one pixel on each axis",
     async () => {
@@ -349,105 +432,40 @@ describe("artwork conversion boundaries", () => {
         [80, 1],
         [1, 80],
       ] as const) {
-        const image = new PNG({ width, height })
-        image.data.fill(255)
-        const bytes = PNG.sync.write(image)
-        for (const source of ["native", "catalog"] as const) {
-          let requests = 0
-          const result = await resolveArtworkDetails(
-            `thin-${source}-${width}-${height}`,
-            {
-              title: "Thin cover",
-              artist: "Artist",
-              album: "",
-              duration_ms: 1_000,
-            },
-            source === "native" ? bytes.toString("base64") : null,
-            undefined,
-            async () => {
-              requests++
-              return requests === 1
-                ? Response.json({
-                    results: [
-                      {
-                        trackName: "Thin cover",
-                        artistName: "Artist",
-                        trackTimeMillis: 1_000,
-                        artworkUrl100:
-                          "https://is1-ssl.mzstatic.com/100x100bb.png",
-                      },
-                    ],
-                  })
-                : new Response(new Uint8Array(bytes))
-            },
-          )
-          expect(result.artwork).not.toBeNull()
-          if (!result.artwork) throw new Error("valid thin cover was rejected")
-          const converted = PNG.sync.read(
-            Buffer.from(result.artwork.png_base64, "base64"),
-          )
-          expect(
-            Math.min(converted.width, converted.height),
-          ).toBeGreaterThanOrEqual(1)
-          expect(
-            Math.max(converted.width, converted.height),
-          ).toBeLessThanOrEqual(300)
-          expect(result.artwork.cells.length).toBeGreaterThanOrEqual(1)
-          expect(result.artwork.cells[0]!.length).toBeGreaterThanOrEqual(1)
-          expect(requests).toBe(source === "native" ? 0 : 2)
+        const source = new PNG({ width, height })
+        source.data.fill(255)
+        const bytes = PNG.sync.write(source)
+        for (const origin of ["native", "catalog"] as const) {
+          const { image, cells } = await convertCover(origin, bytes)
+          expect([image.width, image.height]).toEqual([width, height])
+          const rows = cells.length
+          const columns = cells[0]!.length
+          expect(rows).toBeGreaterThanOrEqual(1)
+          expect(columns).toBeGreaterThanOrEqual(1)
         }
       }
     },
   )
 
   test.skipIf(process.platform !== "darwin")(
-    "native covers retain landscape and portrait proportions",
+    "small native covers keep their pixels and their text fallback keeps the same proportions",
     async () => {
       for (const [width, height] of [
         [80, 40],
         [40, 80],
       ] as const) {
-        const image = new PNG({ width, height })
-        for (let offset = 0; offset < image.data.length; offset += 4) {
-          image.data[offset] = 20
-          image.data[offset + 1] = 220
-          image.data[offset + 2] = 40
-          image.data[offset + 3] = 255
-        }
-        let catalogRequests = 0
-        const result = await resolveArtworkDetails(
-          `native-${width}-${height}`,
-          {
-            title: "Rectangular cover",
-            artist: "Artist",
-            album: "",
-            duration_ms: 1_000,
-          },
-          PNG.sync.write(image).toString("base64"),
-          undefined,
-          async () => {
-            catalogRequests++
-            return new Response(null, { status: 404 })
-          },
+        const source = new PNG({ width, height })
+        source.data.fill(255)
+        const { image, cells } = await convertCover(
+          "native",
+          PNG.sync.write(source),
         )
-        expect(result.artwork).not.toBeNull()
-        if (!result.artwork) throw new Error("native cover conversion failed")
-        const converted = PNG.sync.read(
-          Buffer.from(result.artwork.png_base64, "base64"),
-        )
-        expect(converted.width / converted.height).toBeCloseTo(
+        expect([image.width, image.height]).toEqual([width, height])
+        // A half-block cell represents two pixels vertically.
+        expect(cells[0]!.length / (cells.length * 2)).toBeCloseTo(
           width / height,
           2,
         )
-        expect(Math.max(converted.width, converted.height)).toBeLessThanOrEqual(
-          300,
-        )
-        const rows = result.artwork.cells.length
-        const columns = result.artwork.cells[0]!.length
-        // Half-block cells represent two pixels vertically. The fallback must
-        // preserve the same shape as the native image, rather than stretch it.
-        expect(columns / (rows * 2)).toBeCloseTo(width / height, 2)
-        expect(catalogRequests).toBe(0)
       }
     },
   )

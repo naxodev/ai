@@ -26,7 +26,9 @@ Catalog matching, bounded downloads, cancellation, and transient retries use the
 
 Run `/music-artwork`, or select **Music → Refresh artwork** in the command palette, to recover artwork for the current track after connectivity returns. Automatic recovery stops after three transient attempts. A settled mismatch does not retry on playback snapshots. Refresh starts a new bounded attempt set; repeated refreshes while a job is active share that job. This action does not change playback.
 
-Ghostty and other terminals with Kitty graphics support display the cover as a native image. Other terminals receive a true-color half-block rendering of the same cover.
+Ghostty and other terminals with Kitty graphics support display the cover as a native image. The 24-column, 12-row sidebar uses a PNG up to 480 px on its longer side. The player requests 600 px catalog images and preserves smaller source dimensions. If the converted PNG exceeds 1 MB, the player retries at 300 px when possible.
+
+If the renderer cannot send native graphics, the player shows a true-color half-block preview. This preview has at most 24 × 24 color samples.
 
 Terminal multiplexers must pass Kitty graphics through to use native images. The player uses the half-block rendering when the host does not expose that support.
 

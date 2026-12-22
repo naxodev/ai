@@ -423,9 +423,8 @@ export type ArtworkShrinker = (
 ) => Promise<Uint8Array | null>
 
 /**
- * Downscale with the same macOS `sips` tool the hosts use. Covers are rendered
- * at 300px, so resizing before transport keeps the wire budget small without
- * changing what the user sees.
+ * Shrink oversized covers before transport. Start at 640 px to preserve
+ * detail for high-density sidebars while staying within the wire budget.
  */
 async function shrinkArtworkWithSips(
   bytes: Uint8Array,
