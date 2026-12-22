@@ -96,6 +96,8 @@ of them went stale; a reader could not tell which.
 | `commit [message]`    | `workflow_commit_phase` | `[--done]`                                                                    | verify + commit phase                                          |
 | `reset-rounds <gate>` | —                       | `[--i-am-human]` _(CLI only)_                                                 | **human only**                                                 |
 
+A custom slug may include nested names such as `feature/docs`. Use letters, digits, underscores, dots and hyphens. Avoid empty components, leading dots, double dots, a trailing dot or a `.lock` suffix.
+
 Prefix with `/` inside Pi (`/apnea status`), or run it as a shell command (`apnea status`).
 `/apnea-start` and `/apnea-status` are short aliases.
 

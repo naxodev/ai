@@ -1,3 +1,4 @@
+import { apneaBranchPattern } from "../domain/slug.ts"
 import { Result, Schema } from "effect"
 import { StateCorrupt } from "../errors.ts"
 import {
@@ -61,9 +62,7 @@ const PendingCommitFields = {
 export const GitPendingCommitSchema = Schema.Struct({
   backend: Schema.Literal("git"),
   ...PendingCommitFields,
-  branch: Schema.String.check(
-    Schema.isPattern(/^refs\/heads\/apnea\/[A-Za-z0-9._-]+$/),
-  ),
+  branch: Schema.String.check(Schema.isPattern(apneaBranchPattern)),
   parent_commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
   tree_id: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
 })

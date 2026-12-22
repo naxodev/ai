@@ -172,7 +172,8 @@
             "branch": {
               "type": "string",
               "minLength": 1,
-              "description": "Full ref the commit must land on, e.g. refs/heads/apnea/<slug>"
+              "pattern": "^refs/heads/apnea/(?!.*\\.\\.)(?!.*\\.lock(?:/|$))(?!.*\\.$)[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+              "description": "Full ref for the prepared commit, for example refs/heads/apnea/feature/docs"
             },
             "parent_commit": {
               "type": "string",

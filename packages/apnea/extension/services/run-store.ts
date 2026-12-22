@@ -10,7 +10,11 @@ import {
 import { ConfigError, NoRunState, StateCorrupt } from "../errors.ts"
 import type { RunState } from "../domain/types.ts"
 import { decodeRunState } from "../schema/state.ts"
-import { FileSystem, type FileSystemService } from "./file-system.ts"
+import {
+  FileSystem,
+  PERSISTED_INPUT_MAX_BYTES,
+  type FileSystemService,
+} from "./file-system.ts"
 
 export interface RunStoreService {
   readonly load: (
@@ -95,6 +99,18 @@ export const RunStoreLive = Layer.effect(
         const p = statePath(root)
         const { run_id, acquired_panes, ...fields } = state
         const body = `${JSON.stringify({ ...fields, run_id, acquired_panes }, null, 2)}\n`
+        // Recovery must be able to read exactly what the next save will publish.
+        if (Buffer.byteLength(body) > PERSISTED_INPUT_MAX_BYTES)
+          return yield* new ConfigError({
+            path: p,
+            message: "run state exceeds the read limit",
+          })
+        const checked = decodeRunState(JSON.parse(body), p)
+        if (Result.isFailure(checked))
+          return yield* new ConfigError({
+            path: p,
+            message: `refusing to save invalid run state: ${checked.failure.message}`,
+          })
         yield* fs.writeProjectFile(root, p, body)
       })
 

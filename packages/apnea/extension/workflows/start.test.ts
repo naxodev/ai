@@ -93,6 +93,30 @@ describe("startWorkflow (fake layers)", () => {
     }).pipe(Effect.provide(layer))
   })
 
+  itEffect(
+    "rejects unrecoverable branch names before switching branches",
+    () => {
+      const { layer, vcs } = layerOf(makeFakeFileSystem(), { detect: "git" })
+      return Effect.gen(function* () {
+        for (const slug of [
+          "a//b",
+          "a/.b",
+          "a/b.lock",
+          "a/b..c",
+          "bad name",
+          "a/",
+          "a/..",
+        ]) {
+          const r = yield* Effect.result(
+            startWorkflow({ goal: "test", slug }, ROOT),
+          )
+          expect(expectFailure(r, "GateRefused").gate).toBe("slug")
+        }
+        expect(vcs.ensureBranches).toHaveLength(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
   itEffect("git backend → ensureGitBranch recorded", () => {
     const fsFake = makeFakeFileSystem()
     const { layer, vcs } = layerOf(fsFake, { detect: "git", dirty: false })

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import { packageRoot } from "../domain/paths.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
-import { slugify } from "../domain/slug.ts"
+import { apneaBranchPattern, slugify } from "../domain/slug.ts"
 import { nextAfter } from "../domain/state-machine.ts"
 import { GateRefused, NoRunState, VcsError, type AppError } from "../errors.ts"
 import type { RunState } from "../domain/types.ts"
@@ -98,6 +98,14 @@ export const startWorkflow = (
     }
 
     const slug = params.slug?.trim() || slugify(params.goal)
+
+    if (!apneaBranchPattern.test(`refs/heads/apnea/${slug}`)) {
+      return yield* new GateRefused({
+        gate: "slug",
+        message:
+          "Use a branch slug such as feature/docs with letters, digits, dots, underscores or hyphens.",
+      })
+    }
 
     if (vcs === "git") {
       yield* vcsSvc.ensureGitBranch(root, slug)

@@ -1,0 +1,130 @@
+import { afterEach, expect, test } from "bun:test"
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import type { ToolResult } from "../result.ts"
+
+const cli = resolve(import.meta.dir, "../../dist/cli.js")
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true })
+})
+
+const done = "---\nstatus: done\n---\n"
+const approved = "---\nstatus: done\nverdict: APPROVED\n---\nApproved.\n"
+const pkg = (check = "test -f greeting.txt") =>
+  done + "## Verify commands\n\n~~~sh\n" + check + "\n~~~\n"
+
+// Use a separate home and no Herdr environment. Every call is a new CLI
+// process, so a successful retry must use only persisted state.
+function fixture(backend: "git" | "jj" = "git") {
+  const home = mkdtempSync(join(tmpdir(), "apnea-fixture-"))
+  roots.push(home)
+  const cwd = join(home, "repo")
+  mkdirSync(cwd)
+  mkdirSync(join(home, ".config/apnea"), { recursive: true })
+  const env = {
+    HOME: home,
+    PATH: process.env.PATH,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    JJ_USER: "Example",
+    JJ_EMAIL: "test@example.invalid",
+    GIT_CONFIG_NOSYSTEM: "1",
+    LC_ALL: "C",
+    NO_COLOR: "1",
+  }
+  const config = {
+    profiles: { manual: { cmd_interactive: ["false"] } },
+    roles: {
+      planner: { profile: "manual" },
+      reviewer: { profile: "manual" },
+      coder: { profile: "manual" },
+    },
+  }
+  writeFileSync(join(home, ".config/apnea/config.json"), JSON.stringify(config))
+  const run = (args: string[]) =>
+    Bun.spawnSync(args, {
+      cwd,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    })
+  const vcs = (...args: string[]) => {
+    const r = run([backend, ...args])
+    expect(r.exitCode, r.stderr.toString()).toBe(0)
+    return r.stdout.toString().trim()
+  }
+  if (backend === "git") {
+    vcs("init", "-q")
+    vcs("config", "user.useConfigOnly", "true")
+    vcs(
+      "-c",
+      "user.name=Example",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    )
+  } else vcs("git", "init")
+  const identify = () => {
+    vcs("config", "user.name", "Example")
+    vcs("config", "user.email", "test@example.invalid")
+  }
+  const write = (path: string, text: string) =>
+    writeFileSync(join(cwd, path), text)
+  const read = (path: string) => readFileSync(join(cwd, path), "utf8")
+  const call = (...args: string[]) => {
+    const r = run([process.execPath, cli, ...args, "--json"])
+    const raw = r.stdout.toString() || r.stderr.toString()
+    return JSON.parse(raw) as ToolResult
+  }
+  const ok = (...args: string[]) => {
+    const result = call(...args)
+    if (!result.ok) throw new Error(args.join(" ") + ": " + result.error)
+    return result
+  }
+  const dispatch = (kind: string) => String(ok("dispatch", kind).data?.artifact)
+  const complete = (kind: string, content: string) => {
+    const file = dispatch(kind)
+    write(file, content)
+    ok("wait")
+    return file
+  }
+  const phase = (check?: string) => {
+    complete("plan", done + "Add a greeting.")
+    complete("plan_review", approved)
+    const packageFile = complete("phase_package", pkg(check))
+    const result = dispatch("code")
+    write("greeting.txt", "hello\n")
+    write(result, done + "Wrote the greeting.")
+    ok("wait")
+    const review = complete("code_review", approved)
+    return { packageFile, review }
+  }
+  return { call, ok, phase, complete, write, read, vcs, identify, dispatch }
+}
+
+test("a nested Git slug survives an interrupted commit without a second commit", () => {
+  const f = fixture()
+  f.ok("start", "Add greeting", "--slug=hello/docs")
+  f.phase()
+  expect(f.call("commit", "--done")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("commit-tree"),
+  })
+  f.identify()
+  expect(f.ok("status").data?.state).toMatchObject({ step: "committing" })
+  f.ok("commit")
+  expect(f.vcs("rev-list", "--count", "HEAD")).toBe("2")
+  expect(f.vcs("branch", "--show-current")).toBe("apnea/hello/docs")
+}, 20_000)
