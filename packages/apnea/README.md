@@ -57,8 +57,9 @@ Optionally put it on `PATH`, e.g. `ln -s "$(pwd)/dist/cli.js" ~/.local/bin/apnea
 ## Sixty-second quickstart
 
 1. `apnea setup` — writes global profiles to `~/.config/apnea/config.json`.
-2. `apnea start "<goal>"` — starts a run against your working copy.
-3. `apnea status` — a read-only snapshot of where the run stands and what to call next.
+2. `apnea doctor` — checks the repository, profile bindings, executables and current Herdr pane without launching agents.
+3. `apnea start "<goal>"` — starts a run against your working copy.
+4. `apnea status` — a read-only snapshot of where the run stands and what to call next.
 
 `apnea status` with no run in progress looks like this:
 
@@ -86,6 +87,7 @@ of them went stale; a reader could not tell which.
 
 | Operation             | Pi tool                 | Flags                                                                         | Purpose                                                        |
 | --------------------- | ----------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `doctor`              | —                       |                                                                               | read-only local readiness check                                |
 | `setup`               | —                       | `[--project] [--force] [--agents-md]`                                         | global profiles, optional project bindings, `AGENTS.md` primer |
 | `start <goal>`        | `workflow_start`        | `[--allow-dirty] [--slug=name]` _(CLI only)_                                  | start a run                                                    |
 | `resume`              | `workflow_start`        |                                                                               | resume an existing run                                         |
@@ -161,6 +163,10 @@ Failures retain active state; an interrupted archival attempt may also leave an 
 Tasks and artifacts remain at their original paths. New runs persist a fresh UUID and use `.apnea/runs/<run-id>/` namespaces.
 Active legacy runs retain their original paths. A late write to an old run's artifact path cannot satisfy the new run's pending artifact.
 Workers still share repository access; namespaces do not sandbox arbitrary writes.
+
+### Local checks
+
+`apnea doctor --json` reports `data.ready`, the VCS and the configured interactive command for each role. It checks the first executable in each command and omits arguments. It does not contact model providers or verify credentials. The command reports `manual` outside Herdr or with a missing pane, `interactive` with an active pane, and `blocked` when the pane query fails. A completed diagnostic can return `ready: false`.
 
 ### Setup flags
 

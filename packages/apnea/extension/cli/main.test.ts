@@ -180,6 +180,7 @@ describe("buildParams: every registry verb is routed, not defaulted", () => {
     abandon: [],
     finish: [],
     history: [],
+    doctor: [],
     setup: [],
     start: ["fix", "the", "bug"],
     dispatch: [DISPATCH_KINDS[0]],

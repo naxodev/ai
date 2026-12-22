@@ -60,6 +60,7 @@ const OPERATION_ARGS: Readonly<Record<string, OperationArgSpec>> = {
     minPositionals: 0,
     maxPositionals: 0,
   },
+  doctor: { switches: [], values: [], minPositionals: 0, maxPositionals: 0 },
   history: { switches: [], values: [], minPositionals: 0, maxPositionals: 0 },
   abandon: {
     switches: ["stop-panes", "stopped-work", "acknowledge-corrupt"],

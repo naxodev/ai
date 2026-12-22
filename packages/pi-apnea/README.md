@@ -35,11 +35,12 @@ Run these commands inside Pi:
 
 ```text
 /apnea setup
+/apnea doctor
 /apnea start describe the implementation goal
 /apnea status
 ```
 
-`setup` creates global profiles in `~/.config/apnea/config.json`. `start` begins one workflow against the current working copy. `status` reports the current step and next legal operation.
+`doctor` reports local availability and dispatch mode without starting agents. `setup` creates global profiles in `~/.config/apnea/config.json`. `start` begins one workflow against the current working copy. `status` reports the current step and next legal operation.
 
 The shorter `/apnea-start` and `/apnea-status` aliases are also available. See the [Apnea CLI and operation reference](../apnea/README.md#cli-reference) for the shared command surface and exit behavior.
 

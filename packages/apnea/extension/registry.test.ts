@@ -15,6 +15,7 @@ describe("OPERATIONS", () => {
       "abandon",
       "commit",
       "dispatch",
+      "doctor",
       "finish",
       "history",
       "reset-rounds",

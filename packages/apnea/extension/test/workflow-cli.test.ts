@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process"
+import { createInterface } from "node:readline"
 import { afterEach, expect, test } from "bun:test"
 import {
   mkdtempSync,
@@ -12,7 +14,9 @@ import type { ToolResult } from "../result.ts"
 
 const cli = resolve(import.meta.dir, "../../dist/cli.js")
 const roots: string[] = []
-afterEach(() => {
+const sessions: Array<() => Promise<void>> = []
+afterEach(async () => {
+  for (const stop of sessions.splice(0)) await stop()
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true })
 })
@@ -22,8 +26,6 @@ const approved = "---\nstatus: done\nverdict: APPROVED\n---\nApproved.\n"
 const pkg = (check = "test -f greeting.txt") =>
   done + "## Verify commands\n\n~~~sh\n" + check + "\n~~~\n"
 
-// Use a separate home and no Herdr environment. Every call is a new CLI
-// process, so a successful retry must use only persisted state.
 function fixture(backend: "git" | "jj" = "git") {
   const home = mkdtempSync(join(tmpdir(), "apnea-fixture-"))
   roots.push(home)
@@ -83,66 +85,108 @@ function fixture(backend: "git" | "jj" = "git") {
   const write = (path: string, text: string) =>
     writeFileSync(join(cwd, path), text)
   const read = (path: string) => readFileSync(join(cwd, path), "utf8")
-  const call = (...args: string[]) => {
-    const r = run([process.execPath, cli, ...args, "--json"])
-    const raw = r.stdout.toString() || r.stderr.toString()
-    return JSON.parse(raw) as ToolResult
+  const child = spawn(
+    process.execPath,
+    [join(import.meta.dir, "cli-session.ts")],
+    { cwd, env, timeout: 60_000 },
+  )
+  const output = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]()
+  const exited = new Promise<void>((resolve) =>
+    child.once("close", () => resolve()),
+  )
+  let diagnostic = ""
+  child.stderr.on("data", (chunk) => {
+    diagnostic += String(chunk)
+  })
+  sessions.push(async () => {
+    child.stdin.end()
+    await exited
+  })
+  const call = async (...args: string[]): Promise<ToolResult> => {
+    child.stdin.write(JSON.stringify(args) + "\n")
+    const line = await output.next()
+    if (line.done)
+      throw new Error("CLI session ended during " + args[0] + " " + diagnostic)
+    return JSON.parse(line.value)
   }
-  const ok = (...args: string[]) => {
-    const result = call(...args)
-    if (!result.ok) throw new Error(args.join(" ") + ": " + result.error)
-    return result
+  const requireOk = (value: ToolResult) => {
+    if (!value.ok) throw new Error(value.error)
+    return value
   }
-  const dispatch = (kind: string) => String(ok("dispatch", kind).data?.artifact)
-  const complete = (kind: string, content: string) => {
-    const file = dispatch(kind)
+  const ok = async (...args: string[]) => requireOk(await call(...args))
+  // Retry in a new instance of the packaged CLI, with no in-process state.
+  const fresh = (...args: string[]) => {
+    const result = run([process.execPath, cli, ...args, "--json"])
+    expect(result.exitCode, result.stderr.toString()).toBe(0)
+    return requireOk(JSON.parse(result.stdout.toString()))
+  }
+  const dispatch = async (kind: string) =>
+    String((await ok("dispatch", kind)).data?.artifact)
+  const complete = async (kind: string, content: string) => {
+    const file = await dispatch(kind)
     write(file, content)
-    ok("wait")
+    await ok("wait")
     return file
   }
-  const phase = (check?: string) => {
-    complete("plan", done + "Add a greeting.")
-    complete("plan_review", approved)
-    const packageFile = complete("phase_package", pkg(check))
-    const result = dispatch("code")
+  const phase = async (check?: string) => {
+    await complete("plan", done + "Add a greeting.")
+    await complete("plan_review", approved)
+    const packageFile = await complete("phase_package", pkg(check))
+    const result = await dispatch("code")
     write("greeting.txt", "hello\n")
     write(result, done + "Wrote the greeting.")
-    ok("wait")
-    const review = complete("code_review", approved)
+    await ok("wait")
+    const review = await complete("code_review", approved)
     return { packageFile, review }
   }
-  return { call, ok, phase, complete, write, read, vcs, identify, dispatch }
+  return {
+    call,
+    ok,
+    phase,
+    complete,
+    write,
+    read,
+    vcs,
+    identify,
+    dispatch,
+    home,
+    fresh,
+  }
 }
 
-test("a nested Git slug survives an interrupted commit without a second commit", () => {
+test("a nested Git slug survives an interrupted commit without a second commit", async () => {
   const f = fixture()
-  f.ok("start", "Add greeting", "--slug=hello/docs")
-  f.phase()
-  expect(f.call("commit", "--done")).toMatchObject({
+  await f.ok("start", "Add greeting", "--slug=hello/docs")
+  await f.phase()
+  expect(await f.call("commit", "--done")).toMatchObject({
     ok: false,
     error: expect.stringContaining("commit-tree"),
   })
   f.identify()
-  expect(f.ok("status").data?.state).toMatchObject({ step: "committing" })
-  f.ok("commit")
+  expect((await f.ok("status")).data?.state).toMatchObject({
+    step: "committing",
+  })
+  f.fresh("commit")
   expect(f.vcs("rev-list", "--count", "HEAD")).toBe("2")
   expect(f.vcs("branch", "--show-current")).toBe("apnea/hello/docs")
 }, 20_000)
 
-test("coding cannot begin with ambiguous checks and the reviewer sees every selected command", () => {
+test("coding cannot begin with ambiguous checks and the reviewer sees every selected command", async () => {
   const f = fixture()
   f.identify()
-  f.ok("start", "Verify two checks")
-  f.complete("plan", done + "Test both checks")
-  f.complete("plan_review", approved)
-  const file = f.dispatch("phase_package")
+  await f.ok("start", "Verify two checks")
+  await f.complete("plan", done + "Test both checks")
+  await f.complete("plan_review", approved)
+  const file = await f.dispatch("phase_package")
   const checks = "~~~sh\nfalse\n~~~\n\n~~~bash\ntest -f greeting.txt\n~~~\n"
   for (const section of [
     "## Verification\n" + checks,
     "## Verify commands\n" + checks + "## Verify commands\n" + checks,
   ]) {
     f.write(file, done + section)
-    expect(f.call("wait")).toMatchObject({
+    expect(await f.call("wait")).toMatchObject({
       ok: false,
       error: expect.stringContaining("## Verify commands"),
     })
@@ -151,16 +195,16 @@ test("coding cannot begin with ambiguous checks and the reviewer sees every sele
     file,
     done + "## Setup\n~~~sh\necho example\n~~~\n## Verify commands\n" + checks,
   )
-  f.ok("wait")
-  f.complete("code", done + "Wrote greeting.")
-  const review = f.ok("dispatch", "code_review")
+  await f.ok("wait")
+  await f.complete("code", done + "Wrote greeting.")
+  const review = await f.ok("dispatch", "code_review")
   const task = f.read(String(review.data?.task))
   expect(task).toContain("false")
   expect(task).toContain("test -f greeting.txt")
   expect(task).not.toContain("echo example")
   f.write(String(review.data?.artifact), approved)
-  f.ok("wait")
-  expect(f.call("commit")).toMatchObject({
+  await f.ok("wait")
+  expect(await f.call("commit")).toMatchObject({
     ok: false,
     error: expect.stringContaining("verify commands failed"),
   })
@@ -170,38 +214,38 @@ test("coding cannot begin with ambiguous checks and the reviewer sees every sele
 for (const backend of ["git", "jj"] as const) {
   test.skipIf(backend === "jj" && !Bun.which("jj"))(
     `${backend} refuses unreviewed changes before and during verification then accepts a fresh review`,
-    () => {
+    async () => {
       const f = fixture(backend)
       if (backend === "git") f.identify()
-      f.ok("start", "Approve only the reviewed change")
-      const { packageFile, review } = f.phase("printf ran > .apnea/ran")
-      const checkRefusal = () => {
-        expect(f.call("commit")).toMatchObject({
+      await f.ok("start", "Approve only the reviewed change")
+      const { packageFile, review } = await f.phase("printf ran > .apnea/ran")
+      const checkRefusal = async () => {
+        expect(await f.call("commit")).toMatchObject({
           ok: false,
           error: expect.stringContaining("review"),
         })
-        expect(f.ok("status").data?.state).toMatchObject({
+        expect((await f.ok("status")).data?.state).toMatchObject({
           step: "code_review",
           pending_commit: null,
         })
       }
       f.write("late.txt", "not reviewed")
-      checkRefusal()
+      await checkRefusal()
       expect(() => f.read(".apnea/ran")).toThrow()
-      f.complete("code_review", approved)
+      await f.complete("code_review", approved)
       f.write(review, approved + "Unreviewed verdict edit.")
-      checkRefusal()
-      f.complete("code_review", approved)
+      await checkRefusal()
+      await f.complete("code_review", approved)
       f.write(packageFile, pkg("printf changed > greeting.txt"))
-      checkRefusal()
+      await checkRefusal()
       expect(f.read("greeting.txt")).toBe("hello\n")
-      f.complete("code_review", approved)
-      checkRefusal()
+      await f.complete("code_review", approved)
+      await checkRefusal()
       expect(f.read("greeting.txt")).toBe("changed")
       f.write(packageFile, pkg())
-      f.complete("code_review", approved)
-      f.ok("commit", "--done")
-      expect(f.ok("status").data?.state).toMatchObject({
+      await f.complete("code_review", approved)
+      await f.ok("commit", "--done")
+      expect((await f.ok("status")).data?.state).toMatchObject({
         step: "finishing",
         pending_commit: null,
       })
@@ -214,14 +258,14 @@ for (const backend of ["git", "jj"] as const) {
   )
 }
 
-test("one recommendation drives two phases through both rework paths and a restart", () => {
+test("one recommendation drives two phases through both rework paths and a restart", async () => {
   const f = fixture()
   f.identify()
-  let action = f.ok("start", "Deliver two phases")
-  const step = (expected: string, body: string) => {
+  let action = await f.ok("start", "Deliver two phases")
+  const step = async (expected: string, body: string) => {
     expect(action.legal_next).toEqual(["dispatch_role"])
     expect(action.data?.next_args).toEqual({ kind: expected })
-    const sent = f.ok(
+    const sent = await f.ok(
       "dispatch",
       String((action.data?.next_args as { kind: string }).kind),
     )
@@ -229,59 +273,61 @@ test("one recommendation drives two phases through both rework paths and a resta
     const path = String(sent.data?.artifact)
     f.write(path, body)
     if (expected === "plan") {
-      expect(f.ok("status").legal_next).toEqual(["workflow_wait"])
-      expect(f.ok("resume").legal_next).toEqual(["workflow_wait"])
+      expect((await f.ok("status")).legal_next).toEqual(["workflow_wait"])
+      expect(f.fresh("resume").legal_next).toEqual(["workflow_wait"])
     }
-    action = f.ok("wait")
+    action = await f.ok("wait")
   }
-  step("plan", done + "Deliver two phases.")
-  step("plan_review", approved)
+  await step("plan", done + "Deliver two phases.")
+  await step("plan_review", approved)
   for (const phase of [1, 2]) {
-    step("phase_package", pkg())
+    await step("phase_package", pkg())
     f.write("greeting.txt", "revision " + phase)
-    step("code", done + "New greeting.")
+    await step("code", done + "New greeting.")
     const rework = phase === 1 ? "phase_package" : "code"
-    step(
+    await step(
       "code_review",
       "---\nstatus: done\nverdict: CHANGES_REQUIRED\nrework: " +
         rework +
         "\n---\nFix the example.",
     )
-    if (rework === "phase_package") step("phase_package", pkg())
-    step("code", done + "Fixed it.")
-    step("code_review", approved)
+    if (rework === "phase_package") await step("phase_package", pkg())
+    await step("code", done + "Fixed it.")
+    await step("code_review", approved)
     expect(action.legal_next).toEqual(["workflow_commit_phase"])
-    action = f.ok("commit", ...(phase === 2 ? ["--done"] : []))
+    action = await f.ok("commit", ...(phase === 2 ? ["--done"] : []))
   }
-  step("pr_description", done + "Delivered both phases.")
+  await step("pr_description", done + "Delivered both phases.")
   expect(action.legal_next).toBeUndefined()
 }, 60_000)
 
-test("finish keeps phase evidence, requires worker confirmation and leaves the next run independent", () => {
+test("finish keeps phase evidence, requires worker confirmation and leaves the next run independent", async () => {
   const f = fixture()
   f.identify()
-  f.ok("start", "Same goal")
-  expect(f.call("finish")).toMatchObject({
+  await f.ok("start", "Same goal")
+  expect(await f.call("finish")).toMatchObject({
     ok: false,
     error: expect.stringContaining("done"),
   })
-  f.phase()
-  const log = f.ok("commit", "--done").data?.verify_log
+  await f.phase()
+  const log = (await f.ok("commit", "--done")).data?.verify_log
   const commit = f.vcs("rev-parse", "HEAD")
-  const pr = f.complete("pr_description", done + "Delivered greeting.")
-  const preview = f.ok("finish")
+  const pr = await f.complete("pr_description", done + "Delivered greeting.")
+  const preview = await f.ok("finish")
   const token = "--confirm=" + preview.data?.confirmation
-  expect(f.call("abandon", token, "--stopped-work").ok).toBe(false)
-  expect(f.call("finish", token)).toMatchObject({
+  expect((await f.call("abandon", token, "--stopped-work")).ok).toBe(false)
+  expect(await f.call("finish", token)).toMatchObject({
     ok: false,
     error: expect.stringContaining("--stopped-work"),
   })
-  expect(f.call("finish", "--confirm=wrong", "--stopped-work").ok).toBe(false)
-  expect(f.ok("history").data?.runs).toEqual([])
-  f.ok("finish", token, "--stopped-work")
-  const next = f.ok("start", "Same goal")
+  expect((await f.call("finish", "--confirm=wrong", "--stopped-work")).ok).toBe(
+    false,
+  )
+  expect((await f.ok("history")).data?.runs).toEqual([])
+  await f.ok("finish", token, "--stopped-work")
+  const next = await f.ok("start", "Same goal")
   expect(next.data?.state).not.toMatchObject({ run_id: preview.data?.run_id })
-  const previous = f.ok("history")
+  const previous = await f.ok("history")
   expect(previous.data?.runs).toMatchObject([
     {
       run_id: preview.data?.run_id,
@@ -292,5 +338,40 @@ test("finish keeps phase evidence, requires worker confirmation and leaves the n
   ])
   expect(f.read(String(log))).toContain("exit=0")
   expect(f.read(pr)).toContain("Delivered greeting.")
-  expect(f.ok("status").data?.state).toEqual(next.data?.state)
+  expect((await f.ok("status")).data?.state).toEqual(next.data?.state)
 }, 30_000)
+
+test("doctor diagnoses missing tools and bindings without launching agents or creating state", async () => {
+  const f = fixture()
+  const config = join(f.home, ".config/apnea/config.json")
+  const original = JSON.stringify({
+    profiles: {
+      available: {
+        cmd_interactive: ["sh", "-c", "echo private-argument > launched"],
+      },
+      missing: { cmd_interactive: ["apnea-test-missing-executable"] },
+    },
+    roles: {
+      planner: { profile: "available" },
+      coder: { profile: "missing" },
+      reviewer: { profile: "absent" },
+    },
+  })
+  writeFileSync(config, original)
+  const result = await f.ok("doctor")
+  expect(result.data).toMatchObject({
+    vcs: "git",
+    model_access: "unverified",
+    dispatch: "manual",
+    ready: false,
+    roles: {
+      planner: { profile: "available", executable: "sh", status: "available" },
+      coder: { profile: "missing", status: "missing_executable" },
+      reviewer: { profile: "absent", status: "unknown_profile" },
+    },
+  })
+  expect(JSON.stringify(result)).not.toContain("private-argument")
+  expect(readFileSync(config, "utf8")).toBe(original)
+  expect(() => f.read("launched")).toThrow()
+  expect(() => f.read(".apnea/state.json")).toThrow()
+})

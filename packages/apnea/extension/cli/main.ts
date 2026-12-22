@@ -266,6 +266,7 @@ export function buildParams(
         },
       }
     }
+    case "doctor":
     case "history":
     case "status":
       return { ok: true, params: {} }

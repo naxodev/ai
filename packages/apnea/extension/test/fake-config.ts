@@ -35,6 +35,8 @@ export function fakeConfigLayer(
   const cfg = options.cfg ?? DEFAULT_CFG
 
   const service: ConfigService = {
+    inspect: () =>
+      options.failLoad ? Effect.fail(options.failLoad) : Effect.succeed(cfg),
     load: (_root) =>
       options.failLoad ? Effect.fail(options.failLoad) : Effect.succeed(cfg),
     // Only `load` is faked. Role→cmd resolution delegates to the same pure

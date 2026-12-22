@@ -5,7 +5,11 @@ import { workflowDispatch } from "./adapters/dispatch.ts"
 import { apneaSetup } from "./adapters/setup.ts"
 import { workflowStart } from "./adapters/start.ts"
 import { workflowAbandon, workflowHistory } from "./adapters/abandon.ts"
-import { workflowResetRounds, workflowStatus } from "./adapters/status.ts"
+import {
+  workflowDoctor,
+  workflowResetRounds,
+  workflowStatus,
+} from "./adapters/status.ts"
 import { workflowWait } from "./adapters/wait.ts"
 import { DISPATCH_KINDS } from "./domain/state-machine.ts"
 import type { ToolResult } from "./result.ts"
@@ -77,6 +81,15 @@ function createRegisteredOperations(
   hostAdapter: ApneaHostAdapter = neutralHostAdapter,
 ): readonly RegisteredOperation[] {
   return [
+    {
+      tool: null,
+      verb: "doctor",
+      usage: "",
+      summary:
+        "Check repository, roles, executables and Herdr without launching agents.",
+      params: operationParams({}),
+      run: (_p, hooks) => workflowDoctor(hostAdapter, hooks),
+    },
     {
       tool: null,
       verb: "setup",

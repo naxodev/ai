@@ -245,6 +245,7 @@ export function registerApneaCommands(
             )
             return
 
+          case "doctor":
           case "history":
           case "status":
             notify(ctx, await run(ctx.signal, sub, {}))

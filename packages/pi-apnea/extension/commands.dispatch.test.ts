@@ -181,6 +181,7 @@ describe("registerApneaCommands registry parity", () => {
         },
       },
       { input: "history", verb: "history", params: {} },
+      { input: "doctor", verb: "doctor", params: {} },
       {
         input:
           "abandon --confirm=state-token --stopped-work --acknowledge-corrupt",

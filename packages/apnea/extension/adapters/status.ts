@@ -1,3 +1,5 @@
+import { doctorWorkflow } from "../workflows/doctor.ts"
+import { resolveExecutable } from "../services/herdr.ts"
 import { makeAppLive } from "../services/app-live.ts"
 import { neutralHostAdapter, type ApneaHostAdapter } from "../host-adapter.ts"
 import type { ToolResult } from "../result.ts"
@@ -35,5 +37,16 @@ export async function workflowResetRounds(
     ),
     makeAppLive(hostAdapter),
     { signal: hooks.signal, operation: "workflow_reset_rounds" },
+  )
+}
+
+export function workflowDoctor(
+  hostAdapter: ApneaHostAdapter,
+  hooks: OperationHooks = {},
+) {
+  return runToolResult(
+    doctorWorkflow(process.cwd(), (exe) => resolveExecutable(exe) !== null),
+    makeAppLive(hostAdapter),
+    { signal: hooks.signal, operation: "doctor" },
   )
 }
