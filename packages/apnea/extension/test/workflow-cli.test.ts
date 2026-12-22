@@ -213,3 +213,46 @@ for (const backend of ["git", "jj"] as const) {
     60_000,
   )
 }
+
+test("one recommendation drives two phases through both rework paths and a restart", () => {
+  const f = fixture()
+  f.identify()
+  let action = f.ok("start", "Deliver two phases")
+  const step = (expected: string, body: string) => {
+    expect(action.legal_next).toEqual(["dispatch_role"])
+    expect(action.data?.next_args).toEqual({ kind: expected })
+    const sent = f.ok(
+      "dispatch",
+      String((action.data?.next_args as { kind: string }).kind),
+    )
+    expect(sent.legal_next).toEqual(["workflow_wait"])
+    const path = String(sent.data?.artifact)
+    f.write(path, body)
+    if (expected === "plan") {
+      expect(f.ok("status").legal_next).toEqual(["workflow_wait"])
+      expect(f.ok("resume").legal_next).toEqual(["workflow_wait"])
+    }
+    action = f.ok("wait")
+  }
+  step("plan", done + "Deliver two phases.")
+  step("plan_review", approved)
+  for (const phase of [1, 2]) {
+    step("phase_package", pkg())
+    f.write("greeting.txt", "revision " + phase)
+    step("code", done + "New greeting.")
+    const rework = phase === 1 ? "phase_package" : "code"
+    step(
+      "code_review",
+      "---\nstatus: done\nverdict: CHANGES_REQUIRED\nrework: " +
+        rework +
+        "\n---\nFix the example.",
+    )
+    if (rework === "phase_package") step("phase_package", pkg())
+    step("code", done + "Fixed it.")
+    step("code_review", approved)
+    expect(action.legal_next).toEqual(["workflow_commit_phase"])
+    action = f.ok("commit", ...(phase === 2 ? ["--done"] : []))
+  }
+  step("pr_description", done + "Delivered both phases.")
+  expect(action.legal_next).toBeUndefined()
+}, 60_000)

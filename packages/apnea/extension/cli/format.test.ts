@@ -76,3 +76,13 @@ describe("renderJson", () => {
     expect(out.legal_next).toEqual(["dispatch_role"])
   })
 })
+
+test("dispatch guidance can be pasted directly into a shell", () => {
+  const result = renderHuman({
+    ok: true,
+    message: "ready",
+    legal_next: ["dispatch_role"],
+    data: { next_args: { kind: "phase_package" } },
+  })
+  expect(result.split("\n")[1]).toBe("next: apnea dispatch phase_package")
+})

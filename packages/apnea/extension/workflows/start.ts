@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { packageRoot } from "../domain/paths.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
 import { apneaBranchPattern, slugify } from "../domain/slug.ts"
-import { nextAfter } from "../domain/state-machine.ts"
+import { guidedResult } from "./next.ts"
 import { GateRefused, NoRunState, VcsError, type AppError } from "../errors.ts"
 import type { RunState } from "../domain/types.ts"
-import { ok, type ToolResult } from "../result.ts"
+import type { ToolResult } from "../result.ts"
 import { Config } from "../services/config.ts"
 import { FileSystem } from "../services/file-system.ts"
 import { RunStore } from "../services/run-store.ts"
@@ -54,7 +54,9 @@ export const startWorkflow = (
         const present = yield* fs.projectPathExists(root, absPath)
         pendingStatus = present ? "artifact_exists" : "artifact_missing"
       }
-      return ok(
+      const cfg = yield* Effect.result(config.load(root))
+      return guidedResult(
+        existing,
         "resume: re-resolve panes by label; do not auto-dispatch",
         {
           state: existing,
@@ -66,7 +68,7 @@ export const startWorkflow = (
                 ? "offer same-round dispatch_role redeliver=true after proving the prior delivery is dead"
                 : "inspect workflow_status and continue legal next step",
         },
-        nextAfter(existing.step),
+        Result.isSuccess(cfg) ? cfg.success.review_round_cap : null,
       )
     }
 
@@ -158,16 +160,15 @@ export const startWorkflow = (
       })
     yield* store.save(state, root)
 
-    return ok(
+    return guidedResult(
+      state,
       `started run slug=${slug} vcs=${vcs} step=planning. NEXT: dispatch_role kind=plan, then workflow_wait.`,
       {
         state,
         profiles: Object.keys(cfg.profiles),
         roles: cfg.roles,
-        next: "dispatch_role",
-        next_args: { kind: "plan" },
         note: "start only writes state — it does not launch roles. Orchestrator must dispatch plan immediately.",
       },
-      nextAfter(state.step),
+      cfg.review_round_cap,
     )
   })

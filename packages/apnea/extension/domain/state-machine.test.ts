@@ -60,17 +60,42 @@ describe("state machine", () => {
 })
 
 describe("nextAfter", () => {
+  const idle = {
+    pending_commit: null,
+    pending_artifact: null,
+    required_rework: null,
+    rounds: {},
+    phase_index: 1,
+  }
+  test("the review cap returns a human instruction without authorizing a tool", () => {
+    expect(
+      nextAfter(
+        {
+          ...idle,
+          step: "planning",
+          rounds: { plan_review: 1 },
+          required_rework: "plan",
+        },
+        1,
+      ),
+    ).toEqual({ human_next: "apnea reset-rounds plan_review" })
+  })
   test("omits status and reset-rounds from suggested next steps", () => {
     // legal_next is a suggestion an agent will follow literally. Suggesting
     // the read-only snapshot or the human-only cap reset would stall the loop.
-    expect(nextAfter("planning")).toEqual(["dispatch_role", "workflow_wait"])
+    expect(nextAfter({ ...idle, step: "planning" })).toEqual({
+      next: "dispatch_role",
+      next_args: { kind: "plan" },
+    })
   })
 
   test("committing suggests only the commit tool", () => {
-    expect(nextAfter("committing")).toEqual(["workflow_commit_phase"])
+    expect(nextAfter({ ...idle, step: "committing" })).toEqual({
+      next: "workflow_commit_phase",
+    })
   })
 
   test("done suggests nothing", () => {
-    expect(nextAfter("done")).toEqual([])
+    expect(nextAfter({ ...idle, step: "done" }).next).toBeUndefined()
   })
 })

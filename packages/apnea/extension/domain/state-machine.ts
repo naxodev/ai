@@ -1,6 +1,7 @@
 import { Result } from "effect"
 import { IllegalTool } from "../errors.ts"
-import type { ReworkTarget, Role, Step } from "./types.ts"
+import { exceedsRoundCap, getRound, roundKey } from "./rounds.ts"
+import type { ReworkTarget, Role, Step, RunState } from "./types.ts"
 
 /** Legal next steps after a successful transition from `step`. */
 export const LEGAL_TOOLS: Record<
@@ -25,14 +26,44 @@ export const LEGAL_TOOLS: Record<
 
 export type ToolName = (typeof LEGAL_TOOLS)[Step][number]
 
-/**
- * Actionable next calls for a step: `LEGAL_TOOLS` minus the read-only
- * snapshot. An agent follows this list literally, so it must contain only
- * calls that move the run forward. The human-only cap reset (`reset-rounds`)
- * is never a Pi tool at all — see `registry.ts` — so it never appears here.
- */
-export function nextAfter(step: Step): ToolName[] {
-  return LEGAL_TOOLS[step].filter((t) => t !== "workflow_status")
+type NextAction = {
+  next?: "dispatch_role" | "workflow_wait" | "workflow_commit_phase"
+  next_args?: { kind: DispatchKind }
+  human_next?: string
+}
+
+/** LEGAL_TOOLS describes each step. Only the current owner can advance it. */
+export function nextAfter(
+  state: Pick<
+    RunState,
+    | "step"
+    | "pending_commit"
+    | "pending_artifact"
+    | "phase_index"
+    | "rounds"
+    | "required_rework"
+    | "review_resets"
+  >,
+  cap?: number | null,
+): NextAction {
+  if (state.pending_commit) return { next: "workflow_commit_phase" }
+  if (state.step === "done") return {}
+  if (cap === null)
+    return { human_next: "Repair the Apnea configuration, then resume." }
+  if (state.pending_artifact) return { next: "workflow_wait" }
+  if (state.step === "committing") return { next: "workflow_commit_phase" }
+  const kind = state.required_rework ?? allowedKinds(state.step)[0]
+  if (!kind) return {}
+  if (kind !== "pr_description" && cap !== undefined) {
+    const key = roundKey(
+      state.phase_index,
+      kind === "plan" || kind === "plan_review" ? "plan_review" : "code_review",
+    )
+    const round = getRound(state, key) + (state.required_rework ? 1 : 0)
+    if (exceedsRoundCap(state, key, cap, round))
+      return { human_next: `apnea reset-rounds ${key}` }
+  }
+  return { next: "dispatch_role", next_args: { kind } }
 }
 
 /**

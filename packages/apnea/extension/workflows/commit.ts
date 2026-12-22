@@ -6,7 +6,8 @@ import {
   parseFrontMatter,
 } from "../domain/frontmatter.ts"
 import { abs, phaseDir, rel } from "../domain/paths.ts"
-import { nextAfter, toolAllowed } from "../domain/state-machine.ts"
+import { guidedResult } from "./next.ts"
+import { toolAllowed } from "../domain/state-machine.ts"
 import {
   extractVerifyBlocks,
   formatVerifyCommand,
@@ -18,7 +19,7 @@ import {
   VerifyFailed,
   type AppError,
 } from "../errors.ts"
-import { ok, type ToolResult } from "../result.ts"
+import type { ToolResult } from "../result.ts"
 import { Config } from "../services/config.ts"
 import { FileSystem } from "../services/file-system.ts"
 import { RunStore, type RunStoreService } from "../services/run-store.ts"
@@ -403,20 +404,12 @@ function advanceAndSave({
     const prefix = recovered
       ? `committed phase (recovered transaction ${transactionId})`
       : "committed phase"
-    return ok(
-      `${prefix}; step → ${state.step}`,
-      {
-        vcs_detail: `${state.vcs} commit ${committedId}`,
-        transaction: transactionId,
-        verify_log: verifyLog,
-        step: state.step,
-        phase_index: state.phase_index,
-        next:
-          state.step === "finishing"
-            ? ["dispatch_role kind=pr_description"]
-            : ["dispatch_role kind=phase_package"],
-      },
-      nextAfter(state.step),
-    )
+    return guidedResult(state, `${prefix}; step → ${state.step}`, {
+      vcs_detail: `${state.vcs} commit ${committedId}`,
+      transaction: transactionId,
+      verify_log: verifyLog,
+      step: state.step,
+      phase_index: state.phase_index,
+    })
   })
 }

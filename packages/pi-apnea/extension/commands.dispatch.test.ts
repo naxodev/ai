@@ -22,13 +22,16 @@ import { registerApneaCommands } from "./commands.ts"
 type Notify = (message: string, level?: "info" | "warning" | "error") => void
 type Handler = (args: string, ctx: { ui: { notify: Notify } }) => Promise<void>
 
-function captureApneaHandler(execute: ExecuteOperation): Handler {
+function captureApneaHandler(
+  execute: ExecuteOperation,
+  sendUserMessage: (message: string) => void = () => {},
+): Handler {
   let captured: Handler | undefined
   const fakePi = {
     registerCommand: (name: string, options: { handler: Handler }) => {
       if (name === "apnea") captured = options.handler
     },
-    sendUserMessage: () => {},
+    sendUserMessage,
   }
   type ExtensionAPIArg = Parameters<typeof registerApneaCommands>[0]
   registerApneaCommands(
@@ -310,4 +313,29 @@ describe("registerApneaCommands registry parity", () => {
       },
     ])
   })
+})
+
+test("resume follows the engine's package revision and never asks a model to reset a cap", async () => {
+  const messages: string[] = []
+  const send = (message: string) => messages.push(message)
+  const resume = captureApneaHandler(
+    async () => ({
+      ok: true,
+      message: "resume",
+      data: { next: "dispatch_role", next_args: { kind: "phase_package" } },
+    }),
+    send,
+  )
+  await run(resume, "resume")
+  expect(messages[0]).toContain("phase_package")
+  const blocked = captureApneaHandler(
+    async () => ({
+      ok: true,
+      message: "blocked",
+      data: { human_next: "apnea reset-rounds plan_review" },
+    }),
+    send,
+  )
+  await run(blocked, "resume")
+  expect(messages).toHaveLength(1)
 })

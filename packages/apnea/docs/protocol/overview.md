@@ -81,6 +81,8 @@ Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane w
 - Pending ownership records `pending_delivery: manual | interactive`. The prepared save writes this before crossing `runInteractivePrompt`. The Herdr adapter saves the acquired pane identity before starting the harness or sending the task prompt. Interruption and uncertain delivery preserve ownership for recovery. Interactive null-pane ownership still refuses redelivery as ambiguous. Version-1 ownership without this field migrates to interactive only when a pane id is already recorded; legacy null-pane ownership remains ambiguous and refuses.
 - Before liveness checks or clear-before-dispatch, redelivery parses the pending artifact with the same acceptance rule as `workflow_wait`. `status: done` completes non-review artifacts; review artifacts also require `verdict: APPROVED | CHANGES_REQUIRED`, legal rework placement, schema-valid rework values, and a valid state transition. Accepted artifacts remain byte-identical and refuse with guidance to call `workflow_wait`. Malformed or incomplete artifacts continue to liveness validation.
 
+The CLI prints a runnable next command. JSON results expose one `legal_next` tool with `data.next` and any `data.next_args`. Pending work recommends wait. Approval recommends commit, including a pending transaction retry. A blocked review lists `data.human_next` instead of a model action.
+
 ## Resume
 
 1. Re-resolve panes by role label (respawn if needed).

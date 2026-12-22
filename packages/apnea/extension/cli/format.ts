@@ -1,3 +1,4 @@
+import { DISPATCH_KINDS } from "../domain/state-machine.ts"
 import { toolToVerb } from "../registry.ts"
 import type { ToolResult } from "../result.ts"
 
@@ -30,9 +31,22 @@ function asCommand(tool: string): string | null {
 
 export function renderHuman(r: ToolResult): string {
   const mapped = (r.legal_next ?? [])
-    .map(asCommand)
+    .map((tool) => {
+      const command = asCommand(tool)
+      if (tool !== "dispatch_role") return command
+      const args = r.data?.next_args
+      const kind =
+        args && typeof args === "object" && "kind" in args
+          ? DISPATCH_KINDS.find((k) => k === args.kind)
+          : undefined
+      return kind ? `${command} ${kind}` : command
+    })
     .filter((c): c is string => c !== null)
-  const next = mapped.length ? `\nnext: ${mapped.join(" | ")}` : ""
+  const next = mapped.length
+    ? `\nnext: ${mapped.join(" | ")}`
+    : r.data?.human_next
+      ? `\nhuman: ${r.data.human_next}`
+      : ""
   const extra = r.data ? `\n${JSON.stringify(r.data, null, 2)}` : ""
   return r.ok
     ? `OK: ${r.message}${next}${extra}`

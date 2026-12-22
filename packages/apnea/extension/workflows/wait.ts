@@ -10,7 +10,8 @@ import {
 } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly, shellJoin } from "../domain/herdr.ts"
 import { abs, rel } from "../domain/paths.ts"
-import { nextAfter, toolAllowed } from "../domain/state-machine.ts"
+import { guidedResult } from "./next.ts"
+import { toolAllowed } from "../domain/state-machine.ts"
 import {
   ArtifactInvalid,
   GateRefused,
@@ -368,7 +369,8 @@ export const waitWorkflow = (
         state.last_error = null
         yield* store.save(state, root)
 
-        return ok(
+        return guidedResult(
+          state,
           `${msg}; step → ${next}`,
           {
             artifact: rel(artifactAbs, root),
@@ -378,7 +380,7 @@ export const waitWorkflow = (
             rework: rework ?? null,
             step: next,
           },
-          nextAfter(next),
+          cfg.review_round_cap,
         )
       })
 

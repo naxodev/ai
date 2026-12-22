@@ -586,7 +586,8 @@ echo unreachable
       expect(result.ok).toBe(true)
       if (result.ok) {
         expect(result.data?.step).toBe("finishing")
-        expect(result.data?.next).toEqual(["dispatch_role kind=pr_description"])
+        expect(result.data?.next).toBe("dispatch_role")
+        expect(result.data?.next_args).toEqual({ kind: "pr_description" })
       }
       expect(vcs.bookmarks).toEqual([{ root: ROOT, slug: "demo" }])
     }).pipe(Effect.provide(layer))

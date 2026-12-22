@@ -65,7 +65,7 @@ describe("startWorkflow (fake layers)", () => {
       if (result.ok) {
         expect(result.data?.next).toBe("dispatch_role")
         expect(result.data?.next_args).toEqual({ kind: "plan" })
-        expect(result.legal_next).toEqual(["dispatch_role", "workflow_wait"])
+        expect(result.legal_next).toEqual(["dispatch_role"])
         expect(result.data?.note).toContain("does not launch roles")
         expect((result.data?.state as RunState).required_rework).toBeNull()
       }

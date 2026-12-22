@@ -34,6 +34,7 @@ function notify(
 function orchestratorKickMessage(
   kind: "start" | "resume",
   goal?: string,
+  result?: ToolResult,
 ): string {
   if (kind === "start") {
     return [
@@ -49,8 +50,10 @@ function orchestratorKickMessage(
   }
   return [
     "You are the Apnea orchestrator resuming this run. Schedule only — no product code.",
-    "Call workflow_status (and workflow_start action=resume if needed).",
-    "If a pending artifact exists, workflow_wait. Else dispatch the legal kind for the current step.",
+    result?.data?.next
+      ? `Next call: ${result.data.next} ${JSON.stringify(result.data.next_args ?? {})}.`
+      : "Check workflow_status before continuing.",
+    "Follow the next operation and its arguments from each result. Stop for human instructions.",
     "Never auto-invent steps; never workflow_reset_rounds; never product code.",
   ].join("\n")
 }
@@ -86,8 +89,12 @@ export function registerApneaCommands(
     if (!operation) throw new Error(`Missing Apnea operation: ${verb}`)
     return execute(operation.verb, params, { signal })
   }
-  const kick = (kind: "start" | "resume", goal?: string) => {
-    pi.sendUserMessage(orchestratorKickMessage(kind, goal))
+  const kick = (
+    kind: "start" | "resume",
+    goal?: string,
+    result?: ToolResult,
+  ) => {
+    pi.sendUserMessage(orchestratorKickMessage(kind, goal, result))
   }
 
   pi.registerCommand("apnea", {
@@ -215,7 +222,8 @@ export function registerApneaCommands(
               action: "resume",
             })
             notify(ctx, r)
-            if (r.ok) kick("resume")
+            if (r.ok && r.data?.next && !r.data.human_next)
+              kick("resume", undefined, r)
             return
           }
 

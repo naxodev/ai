@@ -7,7 +7,7 @@ export function roundKey(phaseIndex: number, gate: string): string {
   return `phase-${n}/${gate}`
 }
 
-export function getRound(state: RunState, key: string): number {
+export function getRound(state: Pick<RunState, "rounds">, key: string): number {
   return state.rounds[key] ?? 1
 }
 
@@ -16,7 +16,7 @@ export function setRound(state: RunState, key: string, n: number): void {
 }
 
 export function exceedsRoundCap(
-  state: RunState,
+  state: Pick<RunState, "rounds" | "review_resets">,
   key: string,
   cap: number,
   round = getRound(state, key),
