@@ -14,3 +14,12 @@ export function getRound(state: RunState, key: string): number {
 export function setRound(state: RunState, key: string, n: number): void {
   state.rounds[key] = n
 }
+
+export function exceedsRoundCap(
+  state: RunState,
+  key: string,
+  cap: number,
+  round = getRound(state, key),
+): boolean {
+  return round - (state.review_resets?.[key] ?? 0) > cap
+}

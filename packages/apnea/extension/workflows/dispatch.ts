@@ -19,7 +19,12 @@ import {
   tasksDir,
 } from "../domain/paths.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
-import { getRound, roundKey, setRound } from "../domain/rounds.ts"
+import {
+  exceedsRoundCap,
+  getRound,
+  roundKey,
+  setRound,
+} from "../domain/rounds.ts"
 import {
   allowedKinds,
   expectedRole,
@@ -424,7 +429,7 @@ export const dispatchWorkflow = (
         params.kind === "phase_package" ||
         params.kind === "plan_review" ||
         params.kind === "code_review") &&
-      getRound(state, capKey) > cfg.review_round_cap
+      exceedsRoundCap(state, capKey, cfg.review_round_cap)
     ) {
       return yield* new GateRefused({
         gate: "round_cap",
@@ -476,7 +481,10 @@ export const dispatchWorkflow = (
           )
         extra =
           extra ||
-          `Implement phase package \`${pkg}\` only.\nOn rework, read latest code-review and fix.`
+          `Implement phase package \`${pkg}\` only.` +
+            (state.current_code_review
+              ? `\nAddress the review at \`${state.current_code_review}\`.`
+              : "")
         break
       }
       case "code_review": {

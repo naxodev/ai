@@ -1,3 +1,4 @@
+import { resetRoundsWorkflow } from "./reset.ts"
 import { Effect, Exit, Fiber, Latch, Layer, Result } from "effect"
 import { TestClock } from "effect/testing"
 import { describe, expect, test } from "bun:test"
@@ -631,6 +632,47 @@ describe("dispatchWorkflow (fake layers)", () => {
       }).pipe(Effect.provide(layer))
     },
   )
+
+  for (const cap of [1, 3]) {
+    itEffect(
+      `reset at cap ${cap} keeps the latest plan rejection and grants a new review number`,
+      () => {
+        const file = `.apnea/artifacts/plan-review/round-${cap}.md`
+        const fake = seedFs(
+          baseState({
+            step: "planning",
+            rounds: { plan_review: cap },
+            required_rework: "plan",
+          }),
+          { [`${ROOT}/${file}`]: "latest rejection" },
+        )
+        const { layer } = layerOf(fake, {
+          cfg: { ...INTERACTIVE_CFG, review_round_cap: cap },
+          herdr: { enabled: false },
+        })
+        return Effect.gen(function* () {
+          const blocked = yield* Effect.result(
+            dispatchWorkflow({ kind: "plan" }, ROOT),
+          )
+          expect(expectFailure(blocked, "GateRefused").gate).toBe("round_cap")
+          yield* resetRoundsWorkflow({ gate: "plan_review" }, ROOT)
+          const plan = yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+          expect(plan.data?.round).toBe(cap + 1)
+          expect(fake.files.get(`${ROOT}/${plan.data?.task}`)).toContain(file)
+          fake.files.set(
+            `${ROOT}/${plan.data?.artifact}`,
+            "---\nstatus: done\n---\nRevised",
+          )
+          yield* waitWorkflow({}, ROOT)
+          const review = yield* dispatchWorkflow({ kind: "plan_review" }, ROOT)
+          expect(review.data?.artifact).toBe(
+            `.apnea/artifacts/plan-review/round-${cap + 1}.md`,
+          )
+          expect(fake.files.get(`${ROOT}/${file}`)).toBe("latest rejection")
+        }).pipe(Effect.provide(layer))
+      },
+    )
+  }
 
   itEffect("plan rework advances without the deprecated assertion", () => {
     const fsFake = seedFs(

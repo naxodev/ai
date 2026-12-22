@@ -1,6 +1,6 @@
 import { Effect } from "effect"
-import { getRound, setRound } from "../domain/rounds.ts"
-import type { AppError } from "../errors.ts"
+import { getRound } from "../domain/rounds.ts"
+import { GateRefused, type AppError } from "../errors.ts"
 import { ok, type ToolResult } from "../result.ts"
 import { RunStore } from "../services/run-store.ts"
 
@@ -17,10 +17,18 @@ export const resetRoundsWorkflow = (
     const state = yield* store.require(root)
     const key = params.gate
     const prev = getRound(state, key)
-    setRound(state, key, 1)
+    if (
+      !Object.hasOwn(state.rounds, key) ||
+      !/^(plan_review|phase-\d+\/code_review)$/.test(key)
+    )
+      return yield* new GateRefused({
+        gate: "reset",
+        message: "Use the existing review gate key from the round cap refusal.",
+      })
+    state.review_resets = { ...state.review_resets, [key]: prev }
     state.last_error = null
     yield* store.save(state, root)
-    return ok(`reset rounds for ${key}: ${prev} → 1`, {
+    return ok(`renewed review allowance for ${key} after round ${prev}`, {
       note: "human-only tool; orchestrator must not call this",
     })
   })

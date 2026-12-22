@@ -94,6 +94,10 @@ After a review rejects work, `state.json.required_rework` names the exact next t
 
 Version-1 state without this field migrates package rework only from `phase_package_rework: true`. Planning state and coding state with `current_code_review` are ambiguous: either may be initial work after a completed prior stage. Only an explicit, matching deprecated assertion (`kind=plan` or `kind=code` with `rework=true`) converts that legacy ambiguity into one authoritative rework dispatch. Omitted assertions remain ordinary work. A matching coder dispatch already pending is not ambiguous and never re-arms code rework.
 
+## Review allowances
+
+A human reset renews the allowance for the named review gate. It records the current round in `review_resets` and leaves the artifact numbers alone. For example, a reset after round 3 lets rework address round 3 and request review 4. Repeating the same reset does not accumulate extra rounds.
+
 ## Human markers (optional)
 
 Roles may print `PLAN_READY`, `VERDICT: APPROVED`, etc. for humans. Tools must not depend on them.

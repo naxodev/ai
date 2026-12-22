@@ -351,7 +351,7 @@ describe("statusWorkflow (fake layers)", () => {
 })
 
 describe("resetRoundsWorkflow (fake layers)", () => {
-  itEffect("zeros counter", () => {
+  itEffect("renews the allowance without rewinding the review history", () => {
     const existing: RunState = {
       version: 2,
       slug: "ex",
@@ -388,7 +388,9 @@ describe("resetRoundsWorkflow (fake layers)", () => {
     return Effect.gen(function* () {
       const result = yield* resetRoundsWorkflow({ gate: "plan_review" }, ROOT)
       expect(result.ok).toBe(true)
-      if (result.ok) expect(result.message).toContain("3 → 1")
+      const saved = JSON.parse(fsFake.files.get(statePath(ROOT))!)
+      expect(saved.rounds.plan_review).toBe(3)
+      expect(saved.review_resets.plan_review).toBe(3)
     }).pipe(Effect.provide(layer))
   })
 })

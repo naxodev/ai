@@ -99,6 +99,8 @@ export interface RunState {
   phase_count_hint: number | null
   /** Keys: plan_review | phase-NN/code_review | phase-NN/coding | finishing */
   rounds: Record<string, number>
+  /** Last artifact number covered by a human reset, per review gate. */
+  review_resets?: Record<string, number>
   vcs: VcsBackend
   allow_dirty: boolean
   goal: string

@@ -114,6 +114,9 @@ export const RunStateSchema = Schema.Struct({
   phase_index: PositiveSafeInteger,
   phase_count_hint: Schema.NullOr(NonNegativeSafeInteger),
   rounds: Schema.Record(Schema.String, PositiveSafeInteger),
+  review_resets: Schema.optionalKey(
+    Schema.Record(Schema.String, PositiveSafeInteger),
+  ),
   vcs: VcsBackendSchema,
   allow_dirty: Schema.Boolean,
   goal: Schema.String,
@@ -287,6 +290,15 @@ export function decodeRunState(
   // Backward-compat defaults for state.json files predating pane tracking.
   // Every decoded state migrates to version 2; the rewrite to disk happens
   // at the next normal save.
+  for (const [key, limit] of Object.entries(d.review_resets ?? {})) {
+    if (!Object.hasOwn(d.rounds, key) || limit > (d.rounds[key] ?? 0))
+      return Result.fail(
+        new StateCorrupt({
+          path,
+          message: "review reset exceeds recorded rounds",
+        }),
+      )
+  }
   const state: RunState = {
     version: 2,
     ...(d.run_id === undefined ? {} : { run_id: d.run_id }),
@@ -304,6 +316,7 @@ export function decodeRunState(
     phase_index: d.phase_index,
     phase_count_hint: d.phase_count_hint,
     rounds: { ...d.rounds },
+    ...(d.review_resets ? { review_resets: { ...d.review_resets } } : {}),
     vcs: d.vcs,
     allow_dirty: d.allow_dirty,
     goal: d.goal,
