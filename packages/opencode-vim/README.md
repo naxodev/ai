@@ -158,7 +158,7 @@ bun install --frozen-lockfile
 bun run check
 ```
 
-The workspace check verifies formatting and types, runs unit and headless Neovim parity tests, and verifies the tarball. Workspace tests check exports with the exact development dependencies. Real-host smokes cover package-name installation from an empty cache and plugin reload without installed host libraries. The isolated production-consumer audit requires no installed host libraries or consumer overrides. The parity suites compare text, cursor, mode, and unnamed register semantics for implemented Vim commands. OpenCode host mappings are outside the parity contract.
+The workspace check verifies formatting and types, runs unit and headless Neovim parity tests, and verifies the tarball. Workspace tests check exports with the exact development dependencies. Real-host smokes cover package-name installation from an empty cache and plugin reload without installed host libraries. The isolated production-consumer audit requires no installed host libraries or consumer overrides. The parity suites compare text, cursor, mode, and unnamed register semantics for implemented Vim commands. The release reference is Neovim 0.13.0. CI also runs an advisory comparison against the Homebrew version. Each failing batch reports all differing cases. OpenCode host mappings are outside the parity contract.
 
 For local host testing, run `bun run --cwd packages/opencode-vim build` from the workspace root. Configure the absolute `packages/opencode-vim/dist` directory in `cli.json`. Rebuild after source edits; the host watches the generated entrypoints. `npm pack` runs the build automatically.
 

@@ -145,7 +145,7 @@ jobs:
 
       - name: Install Neovim parity oracle
         if: steps.published.outputs.skip != 'true' && steps.release.outputs.project == 'opencode-vim'
-        run: brew install neovim
+        run: bun scripts/install-parity-neovim.ts
 
       - name: Run package release gates
         if: steps.published.outputs.skip != 'true'

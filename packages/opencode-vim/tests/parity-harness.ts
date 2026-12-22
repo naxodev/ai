@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { isDeepStrictEqual } from "node:util"
 import { fileURLToPath } from "node:url"
 import {
   beginInsertSession,
@@ -395,6 +395,17 @@ export function runNeovim(cases: ParityCase[]): EditorSnapshot[] {
 
 export function expectParity(cases: ParityCase[]) {
   const oracle = runNeovim(cases)
-  for (const [index, testCase] of cases.entries())
-    expect(runImplementation(testCase), testCase.name).toEqual(oracle[index]!)
+  const mismatches: string[] = []
+  for (const [index, testCase] of cases.entries()) {
+    const expected = oracle[index]
+    const actual = runImplementation(testCase)
+    if (!isDeepStrictEqual(actual, expected))
+      mismatches.push(
+        `${testCase.name}\n  Neovim ${JSON.stringify(expected)}\n  plugin ${JSON.stringify(actual)}`,
+      )
+  }
+  if (mismatches.length > 0)
+    throw new Error(
+      `${mismatches.length} of ${cases.length} parity cases differed\n${mismatches.join("\n")}`,
+    )
 }

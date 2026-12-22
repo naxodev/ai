@@ -250,6 +250,42 @@ describe("Neovim parity", () => {
     ])
   })
 
+  test("repeated visual edits preserve their selection mode, dimensions and undo origin", () => {
+    const text = "abcdef\nghijk\nlmno\npqrstuv\nwxyz"
+    expectParity([
+      {
+        name: "line selection stays linewise",
+        text,
+        cursor: 2,
+        keys: ["V", "j", "C", "X", "escape", "j", "."],
+      },
+      {
+        name: "character selection stays characterwise on dot",
+        text,
+        cursor: 2,
+        keys: ["v", "j", "l", "C", "X", "escape", "j", "."],
+      },
+      {
+        name: "backward visual undo",
+        text,
+        cursor: 9,
+        keys: ["v", "k", "d", "u"],
+      },
+      {
+        name: "shifted repeat starts at the new column",
+        text,
+        cursor: 1,
+        keys: ["v", "j", "l", "d", "j", "0", "l", "l", "."],
+      },
+      {
+        name: "repeating a line change at EOF does not erase the last line",
+        text: "a\nb\nc",
+        cursor: 0,
+        keys: ["V", "j", "c", "X", "escape", "j", "."],
+      },
+    ])
+  })
+
   test("visual selections preserve direction and edits remain atomic and repeatable", () => {
     expectParity([
       {
@@ -297,21 +333,21 @@ describe("Neovim parity", () => {
         keys: ["v", "l", "P"],
       },
       {
-        name: "visual p dot repeats the deletion shape",
+        name: "visual p repeats the replacement with the updated register",
         text: "abcdef",
         cursor: 1,
         register: { text: "XY", type: "characterwise" },
         keys: ["v", "l", "p", "l", "."],
       },
       {
-        name: "visual P dot repeats the deletion shape",
+        name: "visual P repeats the replacement with the original register",
         text: "abcdef",
         cursor: 1,
         register: { text: "XY", type: "characterwise" },
         keys: ["v", "l", "P", "l", "."],
       },
       {
-        name: "multiline visual dot preserves rows and final column",
+        name: "multiline visual dot preserves relative columns",
         text: "abcdefgh\nijk\nlmnopqrst\nuvw\nXYZ",
         cursor: 1,
         keys: ["v", "j", "l", "d", "j", "."],
@@ -373,19 +409,19 @@ describe("Neovim parity", () => {
         keys: ["v", "k", "S", "X", "escape", "u"],
       },
       {
-        name: "single-line visual C undo returns to the changed line start",
+        name: "single-line visual C undo returns to the selection anchor",
         text: "ab",
         cursor: 1,
         keys: ["v", "C", "X", "escape", "u"],
       },
       {
-        name: "forward multiline visual C undo returns to the lower endpoint",
+        name: "forward multiline visual C undo returns to the selection anchor",
         text: "one\ntwo\nthree",
         cursor: 0,
         keys: ["v", "j", "C", "X", "escape", "u"],
       },
       {
-        name: "forward visual C undo normalizes a clamped lower column",
+        name: "forward visual C undo preserves the original column",
         text: "abcde\nxy\n12345",
         cursor: 1,
         keys: ["v", "j", "C", "X", "escape", "u"],
@@ -397,13 +433,13 @@ describe("Neovim parity", () => {
         keys: ["v", "j", "C", "X", "escape"],
       },
       {
-        name: "multiline visual C repeats its line shape",
+        name: "multiline visual C repeats the original character selection",
         text: "a\nb\nc\nd",
         cursor: 0,
         keys: ["v", "j", "C", "X", "escape", "j", "."],
       },
       {
-        name: "multiline visual C repeat caps its shape at the final line",
+        name: "multiline visual C repeat refuses an incomplete selection at the final line",
         text: "a\nb\nc",
         cursor: 0,
         keys: ["v", "j", "C", "X", "escape", "j", "."],

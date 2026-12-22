@@ -60,6 +60,7 @@ export type VisualState = {
 export type VisualShape = {
   graphemes: number
   lines: number
+  /** Exclusive end column relative to the first selected grapheme. */
   endColumn: number
   linewise: boolean
 }

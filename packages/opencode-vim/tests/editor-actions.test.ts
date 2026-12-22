@@ -861,7 +861,7 @@ describe("editor action adapter", () => {
     expect(editor.cursorOffset).toBe(3)
   })
 
-  test("visual paste records deletion shape for dot instead of another paste", () => {
+  test("visual P repeat pastes again and one undo restores only the repeated edit", () => {
     const editor = new FakeEditor("abcdef")
     editor.cursorOffset = 2
     editor.setSelection(1, 3)
@@ -880,22 +880,26 @@ describe("editor action adapter", () => {
     )
 
     expect(editor.plainText).toBe("aXYdef")
-    expect(history.lastChange).toEqual({
-      actions: [
-        {
-          type: "visual-operator",
-          operator: "delete",
-          linewise: false,
-          shape: {
-            graphemes: 2,
-            lines: 1,
-            endColumn: 3,
-            linewise: false,
-          },
-          preserveRegister: true,
-        },
-      ],
-    })
+    editor.cursorOffset = 3
+    runActions(
+      editor,
+      [{ type: "repeat" }],
+      register,
+      state,
+      history,
+      mutableEffects(state),
+    )
+    expect(editor.plainText).toBe("aXYXYf")
+    expect(register.value).toBe("XY")
+    runActions(
+      editor,
+      [{ type: "undo" }],
+      register,
+      state,
+      history,
+      mutableEffects(state),
+    )
+    expect(editor.plainText).toBe("aXYdef")
   })
 
   test("valid no-op visual outdent and join still leave visual mode", () => {

@@ -330,6 +330,11 @@ export function syncVisualState(
   return true
 }
 
+function graphemeColumn(text: string, offset: number) {
+  return graphemeSegments(text.slice(lineBounds(text, offset).start, offset))
+    .length
+}
+
 function visualShape(
   editor: VimEditor,
   range: { start: number; end: number },
@@ -346,33 +351,28 @@ function visualShape(
         rowAt(editor.plainText, range.start) +
         1,
     ),
-    endColumn: graphemeSegments(
-      editor.plainText.slice(lastLineStart, range.end),
-    ).length,
+    endColumn:
+      graphemeSegments(editor.plainText.slice(lastLineStart, range.end))
+        .length - graphemeColumn(editor.plainText, range.start),
     linewise,
   }
 }
 
 function rangeForShape(editor: VimEditor, shape: VisualShape) {
+  const targetRow =
+    rowAt(editor.plainText, editor.cursorOffset) + shape.lines - 1
+  if (targetRow >= editor.lineCount) return null
   if (shape.linewise)
     return lineRange(editor.plainText, editor.cursorOffset, shape.lines)
   if (shape.lines > 1) {
-    const targetStart = rowStart(
-      editor.plainText,
-      Math.min(
-        editor.lineCount - 1,
-        rowAt(editor.plainText, editor.cursorOffset) + shape.lines - 1,
-      ),
-    )
+    const targetStart = rowStart(editor.plainText, targetRow)
+    const column =
+      graphemeColumn(editor.plainText, editor.cursorOffset) + shape.endColumn
+    if (column <= 0) return null
     const targetEnd = lineBounds(editor.plainText, targetStart).end
     return {
       start: editor.cursorOffset,
-      end: advanceGraphemes(
-        editor.plainText,
-        targetStart,
-        shape.endColumn,
-        targetEnd,
-      ),
+      end: advanceGraphemes(editor.plainText, targetStart, column, targetEnd),
     }
   }
   const end = advanceGraphemes(
@@ -1817,13 +1817,7 @@ export function runActions(
         if (!action.preserveRegister) setRegister(replaced, linewise)
         successfulChange = true
         leaveVisual(effects)
-        semanticVisualAction = {
-          type: "visual-operator",
-          operator: "delete",
-          linewise: shape.linewise,
-          shape,
-          preserveRegister: action.preserveRegister,
-        }
+        semanticVisualAction = { ...action, shape }
       }
     }
     if (action.type === "visual-replace" || action.type === "visual-case") {
@@ -1960,17 +1954,11 @@ export function runActions(
                   ) + 1,
               }
             : measuredShape
-        const undoCursor = action.linewise
-          ? shape.lines === 1
-            ? lineBounds(editor.plainText, selection.start).start
-            : (runtime.visual?.anchor ?? selection.start) >
-                (runtime.visual?.active ?? selection.start)
-              ? (runtime.visual?.anchor ?? selection.start)
-              : firstNonblank(
-                  editor.plainText,
-                  runtime.visual?.active ?? selection.end,
-                )
-          : selection.start
+        const undoCursor = runtime.visual?.anchor ?? selection.start
+        // C and S expand the first change to lines. Dot reuses the original
+        // selection, including its characterwise or linewise mode.
+        const repeatLinewise =
+          action.shape?.linewise ?? runtime.visual?.kind === "line"
         if (action.linewise)
           selection = lineRange(editor.plainText, selection.start, shape.lines)
         if (!action.shape && action.operator !== "yank")
@@ -1985,7 +1973,13 @@ export function runActions(
               ...before,
               cursor: undoCursor,
             },
-            actions: [{ ...action, shape }],
+            actions: [
+              {
+                ...action,
+                linewise: repeatLinewise,
+                shape: { ...shape, linewise: repeatLinewise },
+              },
+            ],
             baseline: before,
           }
         if (action.linewise) {
