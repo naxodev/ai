@@ -166,3 +166,50 @@ test("coding cannot begin with ambiguous checks and the reviewer sees every sele
   })
   expect(f.vcs("rev-list", "--count", "HEAD")).toBe("1")
 }, 30_000)
+
+for (const backend of ["git", "jj"] as const) {
+  test.skipIf(backend === "jj" && !Bun.which("jj"))(
+    `${backend} refuses unreviewed changes before and during verification then accepts a fresh review`,
+    () => {
+      const f = fixture(backend)
+      if (backend === "git") f.identify()
+      f.ok("start", "Approve only the reviewed change")
+      const { packageFile, review } = f.phase("printf ran > .apnea/ran")
+      const checkRefusal = () => {
+        expect(f.call("commit")).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("review"),
+        })
+        expect(f.ok("status").data?.state).toMatchObject({
+          step: "code_review",
+          pending_commit: null,
+        })
+      }
+      f.write("late.txt", "not reviewed")
+      checkRefusal()
+      expect(() => f.read(".apnea/ran")).toThrow()
+      f.complete("code_review", approved)
+      f.write(review, approved + "Unreviewed verdict edit.")
+      checkRefusal()
+      f.complete("code_review", approved)
+      f.write(packageFile, pkg("printf changed > greeting.txt"))
+      checkRefusal()
+      expect(f.read("greeting.txt")).toBe("hello\n")
+      f.complete("code_review", approved)
+      checkRefusal()
+      expect(f.read("greeting.txt")).toBe("changed")
+      f.write(packageFile, pkg())
+      f.complete("code_review", approved)
+      f.ok("commit", "--done")
+      expect(f.ok("status").data?.state).toMatchObject({
+        step: "finishing",
+        pending_commit: null,
+      })
+      if (backend === "git")
+        expect(f.vcs("rev-list", "--count", "HEAD")).toBe("2")
+      else
+        expect(f.vcs("file", "list", "-r", "@-")).toBe("greeting.txt\nlate.txt")
+    },
+    60_000,
+  )
+}

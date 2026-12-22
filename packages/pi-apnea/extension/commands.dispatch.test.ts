@@ -1,3 +1,4 @@
+import { artifactFingerprint } from "../../apnea/extension/domain/frontmatter.ts"
 import { describe, expect, test } from "bun:test"
 import { resolve } from "node:path"
 import { OPERATIONS, type ExecuteOperation } from "@naxodev/apnea"
@@ -11,7 +12,10 @@ import {
 import { expectFailure } from "../../apnea/extension/test/expect-failure.ts"
 import { fakeConfigLayer } from "../../apnea/extension/test/fake-config.ts"
 import { makeFakeFileSystem } from "../../apnea/extension/test/fake-file-system.ts"
-import { fakeVcsLayer } from "../../apnea/extension/test/fake-vcs.ts"
+import {
+  fakeChange,
+  fakeVcsLayer,
+} from "../../apnea/extension/test/fake-vcs.ts"
 import { commitWorkflow } from "../../apnea/extension/workflows/commit.ts"
 import { registerApneaCommands } from "./commands.ts"
 
@@ -79,12 +83,19 @@ describe("registerApneaCommands registry parity", () => {
       required_rework: null,
       pending_commit: null,
     } satisfies RunState
+    const review = "---\nstatus: done\nverdict: APPROVED\n---\nlooks good\n"
+    const pkg = "# Phase\n\n```sh\necho ok\n```\n"
     const fs = makeFakeFileSystem({
-      [statePath(root)]: JSON.stringify(state),
-      [abs(state.current_code_review, root)]:
-        "---\nstatus: done\nverdict: APPROVED\n---\nlooks good\n",
-      [abs(state.current_phase_package, root)]:
-        "# Phase\n\n```sh\necho ok\n```\n",
+      [statePath(root)]: JSON.stringify({
+        ...state,
+        review_inputs: {
+          change: fakeChange(state.vcs),
+          phase_package: artifactFingerprint(state.current_phase_package, pkg),
+          verdict: artifactFingerprint(state.current_code_review, review),
+        },
+      }),
+      [abs(state.current_code_review, root)]: review,
+      [abs(state.current_phase_package, root)]: pkg,
     })
     const vcs = fakeVcsLayer({ crashAfterCommitOnce: true })
     const layer = Layer.mergeAll(

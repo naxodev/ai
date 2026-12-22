@@ -1,3 +1,4 @@
+import { artifactFingerprint } from "../domain/frontmatter.ts"
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer } from "effect"
 import { statePath } from "../domain/paths.ts"
@@ -5,7 +6,7 @@ import type { RunState } from "../domain/types.ts"
 import { expectFailure } from "../test/expect-failure.ts"
 import { fakeConfigLayer } from "../test/fake-config.ts"
 import { makeFakeFileSystem } from "../test/fake-file-system.ts"
-import { fakeVcsLayer } from "../test/fake-vcs.ts"
+import { fakeChange, fakeVcsLayer } from "../test/fake-vcs.ts"
 import { itEffect } from "../test/it-effect.ts"
 import { RunStore, RunStoreLive } from "../services/run-store.ts"
 import { PERSISTED_INPUT_MAX_BYTES } from "../services/file-system.ts"
@@ -59,6 +60,15 @@ function phasePackage(cmds = "echo ok"): string {
 }
 
 function seedFiles(state: RunState, files: Record<string, string> = {}) {
+  const pkg = state.current_phase_package
+  const review = state.current_code_review
+  if (pkg && review && files[`${ROOT}/${pkg}`] && files[`${ROOT}/${review}`]) {
+    state.review_inputs = {
+      change: fakeChange(state.vcs),
+      phase_package: artifactFingerprint(pkg, files[`${ROOT}/${pkg}`]!),
+      verdict: artifactFingerprint(review, files[`${ROOT}/${review}`]!),
+    }
+  }
   const initial: Record<string, string> = {
     [statePath(ROOT)]: `${JSON.stringify(state, null, 2)}\n`,
     ...files,
@@ -268,6 +278,33 @@ echo unreachable
       }).pipe(Effect.provide(layer))
     },
   )
+
+  for (const vcs of ["git", "jj"] as const) {
+    itEffect(
+      `${vcs} refuses a base change between verification and preparation`,
+      () => {
+        const state = baseState({ vcs })
+        const fs = seedFiles(state, {
+          [`${ROOT}/${state.current_code_review}`]: approvedReview(),
+          [`${ROOT}/${state.current_phase_package}`]: phasePackage(),
+        })
+        const context = layerOf(fs, {
+          gitAnchor: { parent_commit: "d".repeat(40) },
+          jjAnchor: { parents: "d".repeat(40) },
+        })
+        return Effect.gen(function* () {
+          const result = yield* Effect.result(commitWorkflow({}, ROOT))
+          expect(expectFailure(result, "GateRefused").gate).toBe(
+            "review_inputs",
+          )
+          expect(context.vcs.completions).toHaveLength(0)
+          expect((yield* (yield* RunStore).require(ROOT)).step).toBe(
+            "code_review",
+          )
+        }).pipe(Effect.provide(context.layer))
+      },
+    )
+  }
 
   itEffect("verify success → commit recorded, state advances", () => {
     const state = baseState()

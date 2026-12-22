@@ -7,7 +7,12 @@ import type {
   VcsBackend,
 } from "../domain/types.ts"
 import type { VerifyBlock } from "../domain/verify-commands.ts"
-import { Vcs, type PreparedCommit, type VcsService } from "../services/vcs.ts"
+import {
+  changeFingerprint,
+  Vcs,
+  type PreparedCommit,
+  type VcsService,
+} from "../services/vcs.ts"
 
 export type FakeVcsOptions = {
   detect?: VcsBackend | null
@@ -51,6 +56,22 @@ function toError(value: VcsError | string): VcsError {
   return typeof value === "string" ? new VcsError({ message: value }) : value
 }
 
+export const fakeChange = (vcs: VcsBackend) =>
+  changeFingerprint(
+    vcs === "git"
+      ? {
+          backend: "git",
+          branch: "refs/heads/apnea/demo",
+          parent_commit: "a".repeat(40),
+          tree_id: "b".repeat(40),
+        }
+      : {
+          backend: "jj",
+          change_id: "change0000",
+          content_fingerprint: "f00dcafe0000",
+        },
+  )
+
 /** Scriptable Vcs layer that records calls for assertions. */
 export function fakeVcsLayer(opts: FakeVcsOptions = {}): {
   layer: Layer.Layer<Vcs>
@@ -83,6 +104,7 @@ export function fakeVcsLayer(opts: FakeVcsOptions = {}): {
     treeFingerprint: (_root, _vcs) =>
       Effect.succeed(opts.fingerprint ?? (opts.dirty ? "M src/x.ts" : "")),
 
+    reviewFingerprint: (_root, vcs) => Effect.succeed(fakeChange(vcs)),
     ensureGitBranch: (root, slug) =>
       Effect.gen(function* () {
         recorder.ensureBranches.push({ root, slug })

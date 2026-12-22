@@ -71,6 +71,11 @@ export const JjPendingCommitSchema = Schema.Struct({
   backend: Schema.Literal("jj"),
   ...PendingCommitFields,
   change_id: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9]{1,32}$/)),
+  parents: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isPattern(/^[0-9a-f]{40,64}(,[0-9a-f]{40,64})*$/),
+    ),
+  ),
   content_fingerprint: Schema.String.check(
     Schema.isPattern(/^[0-9a-f]{8,64}$/),
   ),
@@ -129,6 +134,15 @@ export const RunStateSchema = Schema.Struct({
   role_panes: Schema.optionalKey(Schema.Record(Schema.String, PaneRefSchema)),
   package_root: Schema.String,
   reviewer_tree_fingerprint: Schema.NullOr(Schema.String),
+  review_inputs: Schema.optionalKey(
+    Schema.Struct({
+      change: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      phase_package: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      verdict: Schema.optionalKey(
+        Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      ),
+    }),
+  ),
   current_phase_package: Schema.NullOr(Schema.String),
   current_code_review: Schema.NullOr(Schema.String),
   required_rework: Schema.optionalKey(RequiredReworkSchema),
@@ -316,6 +330,7 @@ export function decodeRunState(
     ),
     package_root: d.package_root,
     reviewer_tree_fingerprint: d.reviewer_tree_fingerprint,
+    ...(d.review_inputs ? { review_inputs: { ...d.review_inputs } } : {}),
     current_phase_package: d.current_phase_package,
     current_code_review: d.current_code_review,
     required_rework: (hasRequiredRework

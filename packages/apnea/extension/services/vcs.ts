@@ -46,6 +46,11 @@ export interface VcsService {
     root: string,
     vcs: VcsBackend,
   ) => Effect.Effect<string, VcsError>
+  /** Identity of the exact change that prepareCommit would select, including its base. */
+  readonly reviewFingerprint: (
+    root: string,
+    vcs: VcsBackend,
+  ) => Effect.Effect<string, VcsError>
   readonly ensureGitBranch: (
     root: string,
     slug: string,
@@ -91,6 +96,25 @@ export class Vcs extends Context.Service<Vcs, VcsService>()("apnea/Vcs") {}
 export type PreparedCommit =
   | Omit<GitPendingCommit, "phase_index" | "no_remaining_phases" | "verify_log">
   | Omit<JjPendingCommit, "phase_index" | "no_remaining_phases" | "verify_log">
+
+type GitCandidate = Pick<
+  GitPendingCommit,
+  "backend" | "branch" | "parent_commit" | "tree_id"
+>
+type JjCandidate = Pick<
+  JjPendingCommit,
+  "backend" | "change_id" | "parents" | "content_fingerprint"
+>
+
+export function changeFingerprint(change: GitCandidate | JjCandidate): string {
+  return digest([
+    JSON.stringify(
+      change.backend === "git"
+        ? ["git", change.branch, change.parent_commit, change.tree_id]
+        : ["jj", change.change_id, change.parents, change.content_fingerprint],
+    ),
+  ])
+}
 
 /** The trailer line appended to every prepared commit message body. */
 export const TRANSACTION_TRAILER_PREFIX = "Apnea-Transaction:"
@@ -768,6 +792,17 @@ export function gitPrepareWithCommand(
   runCommand: VcsCommandRunner,
 ): Effect.Effect<PreparedCommit, VcsError> {
   return Effect.gen(function* () {
+    const candidate = yield* gitCandidate(root, runCommand)
+    const id = randomUUID()
+    return { ...candidate, id, message: withTransactionTrailer(message, id) }
+  })
+}
+
+function gitCandidate(
+  root: string,
+  runCommand: VcsCommandRunner,
+): Effect.Effect<GitCandidate, VcsError> {
+  return Effect.gen(function* () {
     yield* rejectCaseFoldedApneaAlias(root)
     const trackedRuntime = yield* requireCommand(
       runCommand("git", ["ls-files", "-z", "--", APNEA_ICASE_PATHSPEC], root),
@@ -863,11 +898,8 @@ export function gitPrepareWithCommand(
         message: "refusing commit: written tree contains .apnea",
       })
     }
-    const id = randomUUID()
     return {
       backend: "git" as const,
-      id,
-      message: withTransactionTrailer(message, id),
       branch,
       parent_commit: head.stdout.trim(),
       tree_id: tree.stdout.trim(),
@@ -1166,6 +1198,53 @@ function jjChangeIdWithCommand(
   )
 }
 
+function jjParents(
+  root: string,
+  revision: string,
+  runCommand: VcsCommandRunner,
+) {
+  return requireCommand(
+    runCommand(
+      "jj",
+      [
+        "log",
+        "-r",
+        revision,
+        "--no-graph",
+        "-T",
+        'parents.map(|p| p.commit_id()).join(",")',
+      ],
+      root,
+    ),
+    "jj log parents",
+  ).pipe(Effect.map((result) => result.stdout.trim()))
+}
+
+function jjCandidate(
+  root: string,
+  runCommand: VcsCommandRunner,
+): Effect.Effect<JjCandidate, VcsError> {
+  return Effect.gen(function* () {
+    const at = yield* requireCommand(
+      jjChangeIdWithCommand(root, "@", runCommand),
+      "jj log -r @",
+    )
+    const change_id = at.stdout.trim()
+    if (!change_id)
+      return yield* new VcsError({
+        message: "could not resolve the @ change id",
+        command: "jj log -r @",
+      })
+    const parents = yield* jjParents(root, change_id, runCommand)
+    const content_fingerprint = yield* jjRevisionFingerprintWithCommand(
+      root,
+      change_id,
+      runCommand,
+    )
+    return { backend: "jj" as const, change_id, parents, content_fingerprint }
+  })
+}
+
 /**
  * Prepare a jj commit transaction: describe `@` with the message (trailer
  * included) and persist its change id plus the non-`.apnea` content
@@ -1199,24 +1278,8 @@ export function jjPrepareWithCommand(
         command: `jj file list -r @- -- ${JJ_APNEA_ICASE}`,
       })
     }
-    const at = yield* requireCommand(
-      jjChangeIdWithCommand(root, "@", runCommand),
-      "jj log -r @",
-    )
-    const changeId = at.stdout.trim()
-    if (!changeId) {
-      return yield* new VcsError({
-        message: "refusing commit: could not resolve the @ change id",
-        command: "jj log -r @",
-      })
-    }
-    // Fingerprint the non-.apnea diff of @ before describing; completion
-    // recomputes it over the same revision to detect content drift.
-    const fingerprint = yield* jjRevisionFingerprintWithCommand(
-      root,
-      changeId,
-      runCommand,
-    )
+    const candidate = yield* jjCandidate(root, runCommand)
+    const { change_id: changeId, content_fingerprint: fingerprint } = candidate
     if (fingerprint === EMPTY_JJ_DIFF_FINGERPRINT) {
       return yield* new VcsError({
         message:
@@ -1232,11 +1295,9 @@ export function jjPrepareWithCommand(
       "jj describe",
     )
     return {
-      backend: "jj" as const,
+      ...candidate,
       id,
       message: trailerMessage,
-      change_id: changeId,
-      content_fingerprint: fingerprint,
     }
   })
 }
@@ -1302,6 +1363,15 @@ export function jjCompleteWithCommand(
       "jj log -r @-",
     )).stdout.trim()
 
+    if (
+      pending.parents &&
+      (at === pending.change_id || atMinus === pending.change_id) &&
+      (yield* jjParents(root, pending.change_id, runCommand)) !==
+        pending.parents
+    )
+      return yield* new VcsError({
+        message: "refusing commit: prepared jj change has different parents",
+      })
     const marker = `${TRANSACTION_TRAILER_PREFIX} ${pending.id}`
     const descriptionOf = (
       rev: string,
@@ -1525,6 +1595,10 @@ export const VcsLive = Layer.effect(
       detect,
       isDirty,
       treeFingerprint,
+      reviewFingerprint: (root, vcs) =>
+        (vcs === "git" ? gitCandidate(root, run) : jjCandidate(root, run)).pipe(
+          Effect.map(changeFingerprint),
+        ),
       ensureGitBranch,
       prepareCommit,
       completeCommit,

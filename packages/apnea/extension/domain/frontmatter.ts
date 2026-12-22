@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { FrontMatter, Verdict } from "./types.ts"
 
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/
@@ -66,4 +67,13 @@ export function isCompleteArtifact(
 export function asVerdict(v: string | undefined): Verdict | null {
   if (v === "APPROVED" || v === "CHANGES_REQUIRED") return v
   return null
+}
+
+/** A review is specific to both the bytes and the phase/round path. */
+export function artifactFingerprint(path: string, text: string): string {
+  return createHash("sha256")
+    .update(path)
+    .update("\0")
+    .update(text)
+    .digest("hex")
 }

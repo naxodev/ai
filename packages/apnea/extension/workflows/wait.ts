@@ -4,6 +4,7 @@ import { inferKind } from "../domain/artifact-kind.ts"
 import { deadlineAfter, timeoutMsForKind } from "../domain/timeouts.ts"
 import {
   asVerdict,
+  artifactFingerprint,
   isCompleteArtifact,
   parseFrontMatter,
 } from "../domain/frontmatter.ts"
@@ -273,7 +274,8 @@ export const waitWorkflow = (
     }
     const requireVerdict = kind === "plan_review" || kind === "code_review"
 
-    const readArtifact = (): Effect.Effect<FrontMatter | null, AppError> =>
+    type ReadArtifact = FrontMatter & { fingerprint: string }
+    const readArtifact = (): Effect.Effect<ReadArtifact | null, AppError> =>
       Effect.gen(function* () {
         const present = yield* fs.projectPathExists(root, artifactAbs)
         if (!present) return null
@@ -286,11 +288,14 @@ export const waitWorkflow = (
               }),
           ),
         )
-        return parseFrontMatter(text)
+        const fm = parseFrontMatter(text)
+        return fm
+          ? { ...fm, fingerprint: artifactFingerprint(pendingArtifact, text) }
+          : null
       })
 
     const advanceOnComplete = (
-      fm: FrontMatter,
+      fm: ReadArtifact,
       completion: AcceptedArtifactCompletion,
       msg = "artifact ready",
     ): Effect.Effect<ToolResult, AppError> =>
@@ -322,6 +327,24 @@ export const waitWorkflow = (
           state.current_phase_package = pendingArtifact
         }
         if (kind === "code_review") {
+          if (state.review_inputs && completion.next === "committing") {
+            const pkg = state.current_phase_package
+            if (
+              !pkg ||
+              artifactFingerprint(
+                pkg,
+                yield* fs.readProjectFile(root, abs(pkg, root)),
+              ) !== state.review_inputs.phase_package ||
+              (yield* vcsSvc.reviewFingerprint(root, state.vcs)) !==
+                state.review_inputs.change
+            )
+              return yield* new GateRefused({
+                gate: "reviewer_clean_tree",
+                message:
+                  "The phase package or base changed during review. Restore the reviewed inputs before accepting the verdict.",
+              })
+            state.review_inputs.verdict = fm.fingerprint
+          } else delete state.review_inputs
           state.current_code_review = pendingArtifact
         }
         const verdict = asVerdict(fm.verdict)

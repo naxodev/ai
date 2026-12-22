@@ -91,6 +91,9 @@ Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane w
 ## Commit
 
 - Orchestrator only.
+- Code review records the candidate change, base and phase package. Approval also records the exact review artifact. Git uses the isolated index tree and full branch ref. Jujutsu uses the change ID, parent revisions and non-Apnea file changes.
+- Apnea checks these inputs before verification and before it saves a commit transaction. A change invalidates approval and sends the phase back to code review. Use `apnea dispatch code_review` after restoring any missing files. Older approvals without recorded inputs also need a fresh review. A saved transaction still resumes directly.
+- These checks detect drift in a trusted working copy. Workers can write repository files, including workflow state. The checks do not isolate workers.
 - `workflow_commit_phase` runs phase package verify commands; non-zero → refuse.
 - Commits are crash-recoverable transactions. After verification, the run
   prepares the commit and persists a durable `pending_commit` anchor in

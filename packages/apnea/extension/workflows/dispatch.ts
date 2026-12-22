@@ -6,7 +6,7 @@ import {
 import * as path from "node:path"
 import { Cause, Clock, Effect, Exit, Result } from "effect"
 import { inferKind } from "../domain/artifact-kind.ts"
-import { parseFrontMatter } from "../domain/frontmatter.ts"
+import { artifactFingerprint, parseFrontMatter } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly } from "../domain/herdr.ts"
 import {
   abs,
@@ -503,6 +503,7 @@ export const dispatchWorkflow = (
         break
     }
 
+    let packageDigest: string | undefined
     if (state.verify_format === "section") {
       if (params.kind === "phase_package") extra += "\n" + verifySectionHelp
       if (params.kind === "code" || params.kind === "code_review") {
@@ -513,6 +514,7 @@ export const dispatchWorkflow = (
             message: "No phase package has been accepted.",
           })
         const text = yield* fs.readProjectFile(root, abs(pkg, root))
+        packageDigest = artifactFingerprint(pkg, text)
         const blocks = extractVerifyBlocks(
           parseFrontMatter(text)?.body ?? "",
           state.verify_format,
@@ -589,6 +591,32 @@ export const dispatchWorkflow = (
       roleCmd,
     ])
 
+    if (params.kind === "code_review") {
+      const pkg =
+        state.current_phase_package ??
+        rel(
+          path.join(
+            phaseDir(state.phase_index, 1, root, state.run_id),
+            "phase-package.md",
+          ),
+          root,
+        )
+      if (
+        !packageDigest &&
+        (yield* fs.projectPathExists(root, abs(pkg, root)))
+      ) {
+        packageDigest = artifactFingerprint(
+          pkg,
+          yield* fs.readProjectFile(root, abs(pkg, root)),
+        )
+        state.current_phase_package = pkg
+      }
+      if (packageDigest)
+        state.review_inputs = {
+          phase_package: packageDigest,
+          change: yield* vcsSvc.reviewFingerprint(root, state.vcs),
+        }
+    }
     if (role === "reviewer") {
       state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
         root,

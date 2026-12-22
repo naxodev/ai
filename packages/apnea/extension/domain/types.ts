@@ -52,6 +52,8 @@ export interface JjPendingCommit extends PendingCommitCore {
   change_id: string
   /** Fingerprint of the change's non-.apnea diff at preparation time. */
   content_fingerprint: string
+  /** Older transactions did not record the base. */
+  parents?: string
 }
 
 /**
@@ -152,6 +154,7 @@ export interface RunState {
   package_root: string
   /** Tree snapshot fingerprint before reviewer dispatch */
   reviewer_tree_fingerprint: string | null
+  review_inputs?: { change: string; phase_package: string; verdict?: string }
   /** Last known phase package path for verify/commit */
   current_phase_package: string | null
   /** Last code-review path for commit gate */
