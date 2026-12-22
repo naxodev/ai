@@ -67,7 +67,7 @@ For a small change, select a project rather than running all package targets. Fo
 bunx nx run-many -t typecheck test format:check package:check --projects=opencode-vim
 ```
 
-The package project names are `music-core`, `opencode-music-player`, `opencode-vim`, `pi-music-dock`, `apnea`, and `pi-apnea`. Root automation is the `tooling` project. Keep the workspace-wide lint gate even for package-only changes.
+The package project names are `music-core`, `opencode-music-player`, `opencode-vim`, `pi-music-dock`, `apnea`, and `pi-apnea`. Root automation is the `tooling` project. The private `music-host-integration` project runs the shared-daemon and waveform comparisons for changes to either host or the core. Run it directly with `bunx nx run music-host-integration:test`. Keep the workspace-wide lint gate even for package-only changes.
 
 On macOS with the required tools, include integrations with `bunx nx run-many -t typecheck test parity format:check package:check smoke --projects=opencode-vim --parallel=1`. Packing and smoke targets must run serially because OpenCode's prepack build replaces shared output. Nx skips targets that a selected project does not define.
 

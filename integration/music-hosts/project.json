@@ -1,0 +1,20 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "music-host-integration",
+  "projectType": "library",
+  "tags": ["scope:private", "type:integration"],
+  "implicitDependencies": [
+    "opencode-music-player",
+    "pi-music-dock",
+    "music-core"
+  ],
+  "targets": {
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "packages/opencode-music-player",
+        "command": "bun test --preload @opentui/solid/preload tests/controller.test.ts tests/waveform.test.ts"
+      }
+    }
+  }
+}
