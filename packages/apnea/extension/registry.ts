@@ -4,7 +4,7 @@ import { workflowCommitPhase } from "./adapters/commit.ts"
 import { workflowDispatch } from "./adapters/dispatch.ts"
 import { apneaSetup } from "./adapters/setup.ts"
 import { workflowStart } from "./adapters/start.ts"
-import { workflowAbandon } from "./adapters/abandon.ts"
+import { workflowAbandon, workflowHistory } from "./adapters/abandon.ts"
 import { workflowResetRounds, workflowStatus } from "./adapters/status.ts"
 import { workflowWait } from "./adapters/wait.ts"
 import { DISPATCH_KINDS } from "./domain/state-machine.ts"
@@ -153,6 +153,35 @@ function createRegisteredOperations(
           hostAdapter,
           hooks,
         ),
+    },
+    {
+      tool: null,
+      verb: "finish",
+      humanOnly: true,
+      usage: "[--confirm=<token> --stop-panes|--stopped-work]",
+      summary:
+        "Preview a done run, then archive its evidence after confirming worker termination.",
+      params: operationParams({
+        confirm: Type.Optional(Type.String()),
+        stopped_work: Type.Optional(Type.Boolean()),
+        stop_panes: Type.Optional(Type.Boolean()),
+      }),
+      run: (p, hooks) =>
+        workflowAbandon(
+          p as Parameters<typeof workflowAbandon>[0],
+          hostAdapter,
+          hooks,
+          "finish",
+        ),
+    },
+    {
+      tool: null,
+      verb: "history",
+      usage: "",
+      summary:
+        "List the last 20 completed runs, phase commits, verify logs and PR descriptions.",
+      params: operationParams({}),
+      run: (_p, hooks) => workflowHistory(hostAdapter, hooks),
     },
     {
       tool: "dispatch_role",

@@ -40,6 +40,10 @@ export interface FileSystemService {
     source: string,
     limit?: number,
   ) => Effect.Effect<string, ConfigError>
+  readonly listProjectDirectory: (
+    root: string,
+    directory: string,
+  ) => Effect.Effect<string[], ConfigError>
   readonly projectPathExists: (
     root: string,
     destination: string,
@@ -456,6 +460,8 @@ export const FileSystemLive = Layer.succeed(
         readRegularUtf8(secureProjectPath(root, source), limit),
       ),
 
+    listProjectDirectory: (root, directory) =>
+      projectEffect(() => fs.readdirSync(secureProjectPath(root, directory))),
     projectPathExists: (root, destination) =>
       projectEffect(() => fs.existsSync(secureProjectPath(root, destination))),
 

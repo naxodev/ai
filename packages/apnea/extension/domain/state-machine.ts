@@ -47,7 +47,7 @@ export function nextAfter(
   cap?: number | null,
 ): NextAction {
   if (state.pending_commit) return { next: "workflow_commit_phase" }
-  if (state.step === "done") return {}
+  if (state.step === "done") return { human_next: "apnea finish" }
   if (cap === null)
     return { human_next: "Repair the Apnea configuration, then resume." }
   if (state.pending_artifact) return { next: "workflow_wait" }

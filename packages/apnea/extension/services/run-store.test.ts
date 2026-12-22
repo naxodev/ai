@@ -245,12 +245,12 @@ describe("RunStore (fake FileSystem)", () => {
     })
     return Effect.gen(function* () {
       const store = yield* RunStore
-      const bak = yield* store.abandon(root)
+      const bak = yield* store.archive(root, "abandoned")
       expect(bak).toContain("state.json.abandoned.")
       expect(fake.files.has(statePath(root))).toBe(false)
       expect(fake.files.has(bak)).toBe(true)
 
-      const exit = yield* Effect.exit(store.abandon(root))
+      const exit = yield* Effect.exit(store.archive(root, "abandoned"))
       expect(Exit.isFailure(exit)).toBe(true)
     }).pipe(Effect.provide(layer))
   })
@@ -261,7 +261,7 @@ describe("RunStore (fake FileSystem)", () => {
     const { fake, layer } = withFake({ [p]: "{not valid json" })
     return Effect.gen(function* () {
       const store = yield* RunStore
-      const bak = yield* store.abandon(root)
+      const bak = yield* store.archive(root, "abandoned")
       expect(bak).toContain("state.json.abandoned.")
       expect(fake.files.has(p)).toBe(false)
       expect(fake.files.has(bak)).toBe(true)

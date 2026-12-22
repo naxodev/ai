@@ -1,7 +1,10 @@
+import { historyWorkflow } from "./history.ts"
+import { renderHuman, renderJson } from "../cli/format.ts"
+import { formatResult } from "../result.ts"
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
-import { packageRoot, statePath } from "../domain/paths.ts"
+import { packageRoot, statePath, prDescriptionPath } from "../domain/paths.ts"
 import { HerdrError } from "../errors.ts"
 import type { PendingCommit } from "../domain/types.ts"
 import { RunStore, RunStoreLive } from "../services/run-store.ts"
@@ -309,6 +312,62 @@ describe("human abandon recovery", () => {
           yield* Effect.result(startWorkflow({ goal: "restart" }, root)),
           "StateCorrupt",
         )
+      }).pipe(Effect.provide(t.layer))
+    },
+  )
+})
+
+describe("completed run evidence", () => {
+  itEffect(
+    "a damaged PR description cannot make an incomplete archive look successful",
+    () => {
+      const t = harness()
+      return Effect.gen(function* () {
+        yield* startWorkflow({ goal: "keep the evidence" }, root)
+        const store = yield* RunStore
+        const state = yield* store.require(root)
+        state.step = "done"
+        yield* store.save(state, root)
+        t.fs.files.set(
+          prDescriptionPath(root, state.run_id),
+          "---\nstatus: done\n---\n",
+        )
+        const result = yield* Effect.result(abandonWorkflow({}, root, "finish"))
+        expect(expectFailure(result, "GateRefused").gate).toBe("finish")
+        expect((yield* store.require(root)).step).toBe("done")
+      }).pipe(Effect.provide(t.layer))
+    },
+  )
+  itEffect(
+    "CLI and Pi show compact history with commit and evidence paths while JSON preserves the full goal",
+    () => {
+      const t = harness()
+      return Effect.gen(function* () {
+        const goal = "deliver\nthis feature"
+        yield* startWorkflow({ goal }, root)
+        const store = yield* RunStore
+        const state = yield* store.require(root)
+        state.step = "done"
+        const log = `.apnea/runs/${state.run_id}/artifacts/phase-01/round-1/verify.log`
+        state.completed_phases = [
+          { phase_index: 1, commit_id: "abc1234", verify_log: log },
+        ]
+        yield* store.save(state, root)
+        t.fs.files.set(
+          prDescriptionPath(root, state.run_id),
+          "---\nstatus: done\n---\nDelivered.",
+        )
+        const preview = yield* abandonWorkflow({}, root, "finish")
+        const confirm = String(preview.data?.confirmation)
+        yield* abandonWorkflow({ confirm, stopped_work: true }, root, "finish")
+        const report = yield* historyWorkflow(root)
+        expect(JSON.parse(renderJson(report)).data.runs[0].goal).toBe(goal)
+        for (const text of [renderHuman(report), formatResult(report)]) {
+          expect(text).toContain("abc1234")
+          expect(text).toContain(log)
+          expect(text).toContain("pr-description.md")
+          expect(text.split("\n").length).toBeLessThan(7)
+        }
       }).pipe(Effect.provide(t.layer))
     },
   )

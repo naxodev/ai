@@ -43,6 +43,8 @@ Run these commands inside Pi:
 
 The shorter `/apnea-start` and `/apnea-status` aliases are also available. See the [Apnea CLI and operation reference](../apnea/README.md#cli-reference) for the shared command surface and exit behavior.
 
+Use `/apnea finish` to preview a completed run and `/apnea history` to find prior PR descriptions, phase commits and verify logs. The [completion procedure](../apnea/README.md#completed-runs) requires human confirmation.
+
 `/apnea abandon` previews ownership before any archival. Its confirmation, pane-close requests,
 stopped-work attestation, and corrupt-state acknowledgment use the same flags and behavior as the CLI.
 See [abandon confirmation](../apnea/README.md#abandon-confirmation). Abandon is not a model-facing tool.

@@ -36,6 +36,10 @@ Persisted artifact references in `state.json` must be repository-relative paths 
 Absolute paths and paths containing NULs, empty, `.`, `..`, or backslash components are corrupt
 state. State and artifacts must be regular UTF-8 files no larger than 1 MiB.
 
+## Completed runs
+
+A confirmed `finish` archives the exact final state at `.apnea/state.json.completed.<time-ms>.<uuid>` with an adjacent audit file. The state records each completed phase’s commit ID and verification log path in the same write that advances the phase. The tasks, PR description and logs remain in their run directory.
+
 ## Front-matter schema
 
 Write the header and a nonempty body to a temporary file next to the target. Rename the complete file into place. A header alone is incomplete. Put explanations in the body because inline comments become part of the field value.

@@ -111,4 +111,4 @@ The CLI prints a runnable next command. JSON results expose one `legal_next` too
 
 ## Concurrency
 
-One run per repo. Existing `state.json` → resume or abandon only.
+One run per repo. Resume an existing run or use the human-facing abandon flow. A done run can instead be archived with `apnea finish` after worker termination is confirmed.

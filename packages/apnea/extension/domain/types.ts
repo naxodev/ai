@@ -97,6 +97,12 @@ export interface RunState {
   step: Step
   phase_index: number
   phase_count_hint: number | null
+  /** Written with phase advancement, including recovery of an interrupted commit. */
+  completed_phases?: Array<{
+    phase_index: number
+    commit_id: string
+    verify_log: string
+  }>
   /** Keys: plan_review | phase-NN/code_review | phase-NN/coding | finishing */
   rounds: Record<string, number>
   /** Last artifact number covered by a human reset, per review gate. */

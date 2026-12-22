@@ -89,6 +89,8 @@ of them went stale; a reader could not tell which.
 | `setup`               | —                       | `[--project] [--force] [--agents-md]`                                         | global profiles, optional project bindings, `AGENTS.md` primer |
 | `start <goal>`        | `workflow_start`        | `[--allow-dirty] [--slug=name]` _(CLI only)_                                  | start a run                                                    |
 | `resume`              | `workflow_start`        |                                                                               | resume an existing run                                         |
+| `finish`              | —                       | `[--confirm=<token>] [--stop-panes] [--stopped-work]`                         | human-only archive for a completed run                         |
+| `history`             | —                       |                                                                               | list the last 20 completed runs                                |
 | `abandon`             | —                       | `[--confirm=<token>] [--stop-panes] [--stopped-work] [--acknowledge-corrupt]` | human-only stop and archive                                    |
 | `status`              | `workflow_status`       |                                                                               | read-only snapshot                                             |
 | `dispatch <kind>`     | `dispatch_role`         | `[--rework] [--redeliver]`                                                    | launch or explicitly redeliver a role                          |
@@ -122,6 +124,19 @@ a terminal. See [ADR 0002](docs/adr/0002-orchestrator-authority.md).
 so call `apnea wait` again. Exit codes: `0` ok, `1` refused/error, `2` usage, `3` still waiting.
 See [`docs/protocol/config.md`](docs/protocol/config.md) for the budget-floor arithmetic behind
 `--poll` and `--budget`.
+
+### Completed runs
+
+After the planner writes the PR description and `wait` reaches `done`, run `apnea finish` to preview worker ownership. Use the confirmation token only after checking the workers. The same pane and termination rules as `abandon` apply. Each operation has its own token.
+
+```sh
+apnea finish
+# After stopping the workers and their descendants
+apnea finish --confirm=<token> --stopped-work
+apnea history --json
+```
+
+The read-only history shows the latest 20 completed runs, newest first. It lists the PR description path, each phase’s commit or Jujutsu change ID and the verification log. Phase evidence is available for commits recorded since this upgrade. Older archives stay in `.apnea/`. Unreadable entries are counted separately. Abandoned runs remain separate.
 
 ### Abandon confirmation
 

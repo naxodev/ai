@@ -256,3 +256,41 @@ test("one recommendation drives two phases through both rework paths and a resta
   step("pr_description", done + "Delivered both phases.")
   expect(action.legal_next).toBeUndefined()
 }, 60_000)
+
+test("finish keeps phase evidence, requires worker confirmation and leaves the next run independent", () => {
+  const f = fixture()
+  f.identify()
+  f.ok("start", "Same goal")
+  expect(f.call("finish")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("done"),
+  })
+  f.phase()
+  const log = f.ok("commit", "--done").data?.verify_log
+  const commit = f.vcs("rev-parse", "HEAD")
+  const pr = f.complete("pr_description", done + "Delivered greeting.")
+  const preview = f.ok("finish")
+  const token = "--confirm=" + preview.data?.confirmation
+  expect(f.call("abandon", token, "--stopped-work").ok).toBe(false)
+  expect(f.call("finish", token)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("--stopped-work"),
+  })
+  expect(f.call("finish", "--confirm=wrong", "--stopped-work").ok).toBe(false)
+  expect(f.ok("history").data?.runs).toEqual([])
+  f.ok("finish", token, "--stopped-work")
+  const next = f.ok("start", "Same goal")
+  expect(next.data?.state).not.toMatchObject({ run_id: preview.data?.run_id })
+  const previous = f.ok("history")
+  expect(previous.data?.runs).toMatchObject([
+    {
+      run_id: preview.data?.run_id,
+      goal: "Same goal",
+      pr_description: pr,
+      phases: [{ phase_index: 1, commit_id: commit, verify_log: log }],
+    },
+  ])
+  expect(f.read(String(log))).toContain("exit=0")
+  expect(f.read(pr)).toContain("Delivered greeting.")
+  expect(f.ok("status").data?.state).toEqual(next.data?.state)
+}, 30_000)

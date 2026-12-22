@@ -59,6 +59,19 @@
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "completed_phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["phase_index", "commit_id", "verify_log"],
+        "additionalProperties": false,
+        "properties": {
+          "phase_index": { "type": "integer", "minimum": 1 },
+          "commit_id": { "type": "string", "minLength": 1 },
+          "verify_log": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "phase_count_hint": {
       "type": ["integer", "null"],
       "minimum": 0,

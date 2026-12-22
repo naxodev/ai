@@ -227,21 +227,27 @@ export function registerApneaCommands(
             return
           }
 
+          case "finish":
           case "abandon":
             notify(
               ctx,
-              await run(ctx.signal, "abandon", {
+              await run(ctx.signal, sub, {
                 confirm: values.get("confirm"),
                 stop_panes: flags.has("stop-panes") || undefined,
                 stopped_work: flags.has("stopped-work") || undefined,
-                acknowledge_corrupt:
-                  flags.has("acknowledge-corrupt") || undefined,
+                ...(sub === "abandon"
+                  ? {
+                      acknowledge_corrupt:
+                        flags.has("acknowledge-corrupt") || undefined,
+                    }
+                  : {}),
               }),
             )
             return
 
+          case "history":
           case "status":
-            notify(ctx, await run(ctx.signal, "status", {}))
+            notify(ctx, await run(ctx.signal, sub, {}))
             return
 
           case "wait": {

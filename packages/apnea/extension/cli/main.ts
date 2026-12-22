@@ -99,7 +99,7 @@ export async function main(argv: string[]): Promise<number> {
     return EXIT_USAGE
   }
 
-  if (op.humanOnly && op.verb !== "abandon") {
+  if (op.humanOnly && op.verb === "reset-rounds") {
     const gate = String(built.params.gate ?? "")
     const confirmed = await confirmHuman(
       gate,
@@ -172,6 +172,7 @@ export function buildParams(
   positional: string[],
 ): BuildParamsResult {
   switch (verb) {
+    case "finish":
     case "abandon":
       return {
         ok: true,
@@ -179,7 +180,12 @@ export function buildParams(
           confirm: values.get("confirm"),
           stop_panes: flags.has("stop-panes") || undefined,
           stopped_work: flags.has("stopped-work") || undefined,
-          acknowledge_corrupt: flags.has("acknowledge-corrupt") || undefined,
+          ...(verb === "abandon"
+            ? {
+                acknowledge_corrupt:
+                  flags.has("acknowledge-corrupt") || undefined,
+              }
+            : {}),
         },
       }
     case "start": {
@@ -260,6 +266,7 @@ export function buildParams(
         },
       }
     }
+    case "history":
     case "status":
       return { ok: true, params: {} }
     case "reset-rounds": {

@@ -113,6 +113,15 @@ export const RunStateSchema = Schema.Struct({
   step: StepSchema,
   phase_index: PositiveSafeInteger,
   phase_count_hint: Schema.NullOr(NonNegativeSafeInteger),
+  completed_phases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        phase_index: PositiveSafeInteger,
+        commit_id: Schema.String.check(Schema.isMinLength(1)),
+        verify_log: Schema.String,
+      }),
+    ),
+  ),
   rounds: Schema.Record(Schema.String, PositiveSafeInteger),
   review_resets: Schema.optionalKey(
     Schema.Record(Schema.String, PositiveSafeInteger),
@@ -299,6 +308,12 @@ export function decodeRunState(
         }),
       )
   }
+  for (const phase of d.completed_phases ?? []) {
+    if (!isPersistedArtifactPath(phase.verify_log))
+      return Result.fail(
+        new StateCorrupt({ path, message: "invalid completed phase log path" }),
+      )
+  }
   const state: RunState = {
     version: 2,
     ...(d.run_id === undefined ? {} : { run_id: d.run_id }),
@@ -315,6 +330,9 @@ export function decodeRunState(
     step: d.step as Step,
     phase_index: d.phase_index,
     phase_count_hint: d.phase_count_hint,
+    ...(d.completed_phases
+      ? { completed_phases: d.completed_phases.map((phase) => ({ ...phase })) }
+      : {}),
     rounds: { ...d.rounds },
     ...(d.review_resets ? { review_resets: { ...d.review_resets } } : {}),
     vcs: d.vcs,

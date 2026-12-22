@@ -172,6 +172,16 @@ describe("registerApneaCommands registry parity", () => {
 
     const fixtures = [
       {
+        input: "finish --confirm=preview --stopped-work",
+        verb: "finish",
+        params: {
+          confirm: "preview",
+          stopped_work: true,
+          stop_panes: undefined,
+        },
+      },
+      { input: "history", verb: "history", params: {} },
+      {
         input:
           "abandon --confirm=state-token --stopped-work --acknowledge-corrupt",
         verb: "abandon",

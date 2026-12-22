@@ -76,7 +76,10 @@ export const startWorkflow = (
     if (existing) {
       return yield* new GateRefused({
         gate: "start",
-        message: `state.json already exists (step=${existing.step}). Use action=resume or the human-facing apnea abandon flow.`,
+        message:
+          existing.step === "done"
+            ? "The prior run is done. Use apnea finish to archive it before starting another run."
+            : `state.json already exists (step=${existing.step}). Use action=resume or the human-facing apnea abandon flow.`,
         details: { step: existing.step, slug: existing.slug },
       })
     }

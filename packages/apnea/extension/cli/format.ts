@@ -1,6 +1,6 @@
 import { DISPATCH_KINDS } from "../domain/state-machine.ts"
 import { toolToVerb } from "../registry.ts"
-import type { ToolResult } from "../result.ts"
+import { resultDetails, type ToolResult } from "../result.ts"
 
 /** 0 ready · 1 refusal/error · 2 usage · 3 wait budget spent, call again. */
 export const EXIT_OK = 0
@@ -47,7 +47,7 @@ export function renderHuman(r: ToolResult): string {
     : r.data?.human_next
       ? `\nhuman: ${r.data.human_next}`
       : ""
-  const extra = r.data ? `\n${JSON.stringify(r.data, null, 2)}` : ""
+  const extra = resultDetails(r)
   return r.ok
     ? `OK: ${r.message}${next}${extra}`
     : `ERROR: ${r.error}${next}${extra}`

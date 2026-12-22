@@ -385,6 +385,14 @@ function advanceAndSave({
   verifyLog,
 }: AdvanceArgs): Effect.Effect<ToolResult, AppError> {
   return Effect.gen(function* () {
+    state.completed_phases = [
+      ...(state.completed_phases ?? []),
+      {
+        phase_index: state.phase_index,
+        commit_id: committedId,
+        verify_log: verifyLog,
+      },
+    ]
     if (noRemainingPhases) {
       state.step = "finishing"
       if (state.vcs === "jj") {

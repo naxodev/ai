@@ -117,6 +117,13 @@ export function makeFakeFileSystem(
     readProjectFile: (_root, path, limit = PERSISTED_INPUT_MAX_BYTES) =>
       boundedRead(path, limit),
 
+    listProjectDirectory: (_root, directory) =>
+      Effect.sync(() =>
+        [...files.keys()]
+          .filter((name) => name.startsWith(directory + "/"))
+          .map((name) => name.slice(directory.length + 1))
+          .filter((name) => !name.includes("/")),
+      ),
     projectPathExists: (_root, path) =>
       Effect.sync(() => files.has(path) || dirs.has(path)),
 
