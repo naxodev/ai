@@ -68,6 +68,12 @@ Optional:
 
 Non-review artifacts (plan, phase package, coder result, pr-description): `status: done` only; no `verdict`.
 
+## Phase verification
+
+New runs set `verify_format` to `section`. The phase package must contain one `## Verify commands` heading and at least one nonempty fenced script in that section. Use `sh`, `bash` or `shell`. Use level-three headings for groups of checks. Standalone bold dividers between scripts are ambiguous and require repair. Put examples and setup instructions in other level-two sections. Apnea checks the format before coding and lists the selected scripts in the coder and reviewer tasks. An invalid package stays pending for repair. See the [planner example](../../briefs/planner.md#phase-package-phase-packagemd).
+
+Existing runs without this field retain their original parser. Without a recognized heading, it chooses the final shell block or parses unfenced legacy commands.
+
 ## Clear-before-dispatch
 
 For a given target path, `dispatch_role` deletes or renames away any existing file at that path before sending the pointer so absence means “not done.”

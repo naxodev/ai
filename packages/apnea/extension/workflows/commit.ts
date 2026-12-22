@@ -6,6 +6,7 @@ import { nextAfter, toolAllowed } from "../domain/state-machine.ts"
 import {
   extractVerifyBlocks,
   formatVerifyCommand,
+  verifySectionHelp,
 } from "../domain/verify-commands.ts"
 import {
   ArtifactInvalid,
@@ -135,11 +136,16 @@ export const commitWorkflow = (
             new ArtifactInvalid({ artifact: pkgRel, message: error.message }),
         ),
       )
-    const blocks = extractVerifyBlocks(pkgText)
+    const blocks = extractVerifyBlocks(
+      state.verify_format ? (parseFrontMatter(pkgText)?.body ?? "") : pkgText,
+      state.verify_format,
+    )
     if (!blocks.length) {
       return yield* new ArtifactInvalid({
         artifact: pkgRel,
-        message: "no verify commands found in phase package (need ```sh block)",
+        message: state.verify_format
+          ? verifySectionHelp
+          : "no verify commands found in phase package (need ```sh block)",
       })
     }
 

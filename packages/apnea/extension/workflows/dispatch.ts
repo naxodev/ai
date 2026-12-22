@@ -1,3 +1,8 @@
+import {
+  extractVerifyBlocks,
+  formatVerifyBlock,
+  verifySectionHelp,
+} from "../domain/verify-commands.ts"
 import * as path from "node:path"
 import { Cause, Clock, Effect, Exit, Result } from "effect"
 import { inferKind } from "../domain/artifact-kind.ts"
@@ -213,6 +218,7 @@ export const dispatchWorkflow = (
           inferred.success,
           frontmatter,
           pendingArtifact,
+          state.verify_format,
         )
         if (Result.isSuccess(completion) && completion.success !== null) {
           return yield* new GateRefused({
@@ -495,6 +501,31 @@ export const dispatchWorkflow = (
         artifactAbs = prDescriptionPath(root, state.run_id)
         extra = extra || "Write PR description summarizing all phases."
         break
+    }
+
+    if (state.verify_format === "section") {
+      if (params.kind === "phase_package") extra += "\n" + verifySectionHelp
+      if (params.kind === "code" || params.kind === "code_review") {
+        const pkg = state.current_phase_package
+        if (!pkg)
+          return yield* new GateRefused({
+            gate: "phase_package",
+            message: "No phase package has been accepted.",
+          })
+        const text = yield* fs.readProjectFile(root, abs(pkg, root))
+        const blocks = extractVerifyBlocks(
+          parseFrontMatter(text)?.body ?? "",
+          state.verify_format,
+        )
+        if (!blocks.length)
+          return yield* new ArtifactInvalid({
+            artifact: pkg,
+            message: verifySectionHelp,
+          })
+        extra +=
+          "\n\n## Checks selected for commit\n\n" +
+          blocks.map(formatVerifyBlock).join("\n\n")
+      }
     }
 
     const artifactRel = rel(artifactAbs, root)

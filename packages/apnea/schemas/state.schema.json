@@ -16,6 +16,10 @@
     }
   ],
   "properties": {
+    "verify_format": {
+      "const": "section",
+      "description": "New runs require one explicit Verify commands section."
+    },
     "run_id": {
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",

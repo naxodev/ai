@@ -95,6 +95,7 @@ export const RunStateSchema = Schema.Struct({
   // v1 on Encoded so legacy files still decode; decodeRunState always
   // outputs version 2.
   version: Schema.Union([Schema.Literal(1), Schema.Literal(2)]),
+  verify_format: Schema.optionalKey(Schema.Literal("section")),
   run_id: Schema.optionalKey(
     Schema.String.check(
       Schema.isPattern(
@@ -283,6 +284,7 @@ export function decodeRunState(
             label: pane.label,
           })),
         }),
+    ...(d.verify_format ? { verify_format: d.verify_format } : {}),
     slug: d.slug,
     step: d.step as Step,
     phase_index: d.phase_index,

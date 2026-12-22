@@ -113,6 +113,7 @@ export const startWorkflow = (
 
     const state: RunState = {
       version: 2,
+      verify_format: "section",
       run_id: randomUUID(),
       acquired_panes: [],
       slug,

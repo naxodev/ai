@@ -163,13 +163,26 @@ function extractLegacyBlocks(text: string): VerifyBlock[] {
  * section, only the last shell fence is verification, matching legacy package
  * selection without splitting a script into unrelated command lines.
  */
-export function extractVerifyBlocks(phasePackageText: string): VerifyBlock[] {
+export const verifySectionHelp =
+  "Use exactly one ## Verify commands section containing nonempty sh, bash or shell fences. Use ### for check groups and ## for separate examples. Avoid bold dividers between checks."
+
+export function extractVerifyBlocks(
+  phasePackageText: string,
+  format?: "section",
+): VerifyBlock[] {
   const text = normalizeVerifySource(phasePackageText)
   const { fences, headings, unclosedFence } = scanMarkdown(text)
   if (unclosedFence) return []
-  const verifyHeading = headings.find(
+  const matches = headings.filter(
     (heading) => heading.text.toLowerCase() === "verify commands",
   )
+
+  const verifyHeading = matches[0]
+  if (
+    format === "section" &&
+    (matches.length !== 1 || verifyHeading?.rank !== 2)
+  )
+    return []
 
   if (verifyHeading) {
     const nextHeading = headings.find(
@@ -179,6 +192,16 @@ export function extractVerifyBlocks(phasePackageText: string): VerifyBlock[] {
           verifyHeading.rank === null ||
           (heading.rank !== null && heading.rank <= verifyHeading.rank)),
     )
+    // Legacy packages used bold headings as boundaries. In a new package a
+    // later fence could be either an example or a required check. Never guess.
+    if (format === "section" && nextHeading?.rank === null) {
+      const end =
+        headings.find(
+          (h) => h.start >= nextHeading.end && h.rank !== null && h.rank <= 2,
+        )?.start ?? text.length
+      if (fences.some((f) => f.start >= nextHeading.end && f.start < end))
+        return []
+    }
     const sectionEnd = nextHeading?.start ?? text.length
     const sectionFences = fences.filter(
       (fence) => fence.start >= verifyHeading.end && fence.start < sectionEnd,
@@ -187,6 +210,8 @@ export function extractVerifyBlocks(phasePackageText: string): VerifyBlock[] {
       .filter(isShellFence)
       .map((fence) => toVerifyBlock(text, fence))
       .filter((block): block is VerifyBlock => block !== null)
+    if (format === "section")
+      return blocks.length === sectionFences.length ? blocks : []
     return sectionFences.length > 0
       ? blocks
       : extractLegacyBlocks(text.slice(verifyHeading.end, sectionEnd))

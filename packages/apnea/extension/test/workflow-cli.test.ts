@@ -128,3 +128,41 @@ test("a nested Git slug survives an interrupted commit without a second commit",
   expect(f.vcs("rev-list", "--count", "HEAD")).toBe("2")
   expect(f.vcs("branch", "--show-current")).toBe("apnea/hello/docs")
 }, 20_000)
+
+test("coding cannot begin with ambiguous checks and the reviewer sees every selected command", () => {
+  const f = fixture()
+  f.identify()
+  f.ok("start", "Verify two checks")
+  f.complete("plan", done + "Test both checks")
+  f.complete("plan_review", approved)
+  const file = f.dispatch("phase_package")
+  const checks = "~~~sh\nfalse\n~~~\n\n~~~bash\ntest -f greeting.txt\n~~~\n"
+  for (const section of [
+    "## Verification\n" + checks,
+    "## Verify commands\n" + checks + "## Verify commands\n" + checks,
+  ]) {
+    f.write(file, done + section)
+    expect(f.call("wait")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("## Verify commands"),
+    })
+  }
+  f.write(
+    file,
+    done + "## Setup\n~~~sh\necho example\n~~~\n## Verify commands\n" + checks,
+  )
+  f.ok("wait")
+  f.complete("code", done + "Wrote greeting.")
+  const review = f.ok("dispatch", "code_review")
+  const task = f.read(String(review.data?.task))
+  expect(task).toContain("false")
+  expect(task).toContain("test -f greeting.txt")
+  expect(task).not.toContain("echo example")
+  f.write(String(review.data?.artifact), approved)
+  f.ok("wait")
+  expect(f.call("commit")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("verify commands failed"),
+  })
+  expect(f.vcs("rev-list", "--count", "HEAD")).toBe("1")
+}, 30_000)

@@ -1,3 +1,7 @@
+import {
+  extractVerifyBlocks,
+  verifySectionHelp,
+} from "../domain/verify-commands.ts"
 import { Result, Schema } from "effect"
 import { asVerdict, isCompleteArtifact } from "../domain/frontmatter.ts"
 import {
@@ -50,10 +54,20 @@ export function validateArtifactCompletion(
   kind: DispatchKind,
   fm: FrontMatter | null,
   artifact = "artifact",
+  verifyFormat?: "section",
 ): Result.Result<AcceptedArtifactCompletion | null, ArtifactInvalid> {
   const requireVerdict = kind === "plan_review" || kind === "code_review"
   // A writer can finish the header before publishing the actual work.
   if (!fm?.body.trim()) return Result.succeed(null)
+  if (
+    kind === "phase_package" &&
+    fm.status === "done" &&
+    verifyFormat === "section" &&
+    !extractVerifyBlocks(fm.body, verifyFormat).length
+  )
+    return Result.fail(
+      new ArtifactInvalid({ artifact, message: verifySectionHelp }),
+    )
   if (
     fm.status === "done" &&
     requireVerdict &&

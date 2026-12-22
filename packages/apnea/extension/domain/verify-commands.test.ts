@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, test } from "bun:test"
 import {
   extractVerifyBlocks,
@@ -6,6 +7,18 @@ import {
 } from "./verify-commands.ts"
 
 describe("extractVerifyBlocks", () => {
+  test("the planner example selects both checks and excludes setup instructions", () => {
+    const brief = readFileSync(
+      new URL("../../briefs/planner.md", import.meta.url),
+      "utf8",
+    )
+    const source = brief.split("````markdown\n")[1]?.split("\n````")[0]
+    expect(
+      extractVerifyBlocks(source ?? "", "section").map((block) =>
+        block.source.trim(),
+      ),
+    ).toEqual(["bun run typecheck", "bun test"])
+  })
   test("preserves a fenced script exactly", () => {
     const source = `verify_file() {
   local expected="hello world"
@@ -204,6 +217,21 @@ echo excluded
     expect(extractVerifyBlocks(pkg)).toEqual([
       { interpreter: "sh", source: "echo first\n" },
       { interpreter: "bash", source: "echo nested\n" },
+    ])
+  })
+
+  test("new packages reject an ambiguous bold divider instead of silently omitting a failed check", () => {
+    const text =
+      "## Verify commands\n~~~sh\ntrue\n~~~\n**Integration**\n~~~sh\nfalse\n~~~\n"
+    expect(extractVerifyBlocks(text, "section")).toEqual([])
+    expect(
+      extractVerifyBlocks(
+        text.replace("**Integration**", "### Integration"),
+        "section",
+      ),
+    ).toEqual([
+      { interpreter: "sh", source: "true\n" },
+      { interpreter: "sh", source: "false\n" },
     ])
   })
 

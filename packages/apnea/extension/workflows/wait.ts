@@ -444,7 +444,12 @@ export const waitWorkflow = (
           state.pending_deadline_ms ?? deadlineAfter(startedMs, timeout)
 
         const fm = yield* readArtifact()
-        const completion = validateArtifactCompletion(kind, fm, pendingArtifact)
+        const completion = validateArtifactCompletion(
+          kind,
+          fm,
+          pendingArtifact,
+          state.verify_format,
+        )
         if (Result.isFailure(completion)) return yield* completion.failure
         if (completion.success !== null) {
           return yield* advanceOnComplete(
@@ -481,6 +486,7 @@ export const waitWorkflow = (
                 kind,
                 artifactAfterDone,
                 pendingArtifact,
+                state.verify_format,
               )
               if (Result.isFailure(completionAfterDone)) {
                 return yield* completionAfterDone.failure
