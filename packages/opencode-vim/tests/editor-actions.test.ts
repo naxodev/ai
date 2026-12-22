@@ -1,3 +1,4 @@
+import { runImplementation } from "./parity-harness.ts"
 import { describe, expect, test } from "bun:test"
 import { EditBufferRenderable, TextareaRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
@@ -1544,5 +1545,62 @@ describe("editor action adapter", () => {
       actionEffects,
     )
     expect(editor.plainText).toBe("aa")
+  })
+})
+
+describe("Markdown fences in prompts", () => {
+  const text =
+    "Explain:\n```ts\nconst s = '😀'\n```\nThen fix:\n~~~~log\nfirst\n~~~\nlast\n~~~~~\nKeep this."
+  function edit(buffer: string, at: string, keys: string[]) {
+    const cursor = buffer.indexOf(at)
+    expect(cursor).toBeGreaterThanOrEqual(0)
+    return runImplementation({
+      name: "edit the selected fence",
+      text: buffer,
+      cursor,
+      keys,
+    })
+  }
+  test("cif replaces only the body and one undo restores it", () => {
+    const keys = ["c", "i", "f", "X", "escape"]
+    expect(edit(text, "😀", keys)).toMatchObject({
+      text: text.replace("const s = '😀'", "X"),
+      mode: "normal",
+      register: { text: "const s = '😀'", type: "characterwise" },
+    })
+    expect(edit(text, "const", [...keys, "u"]).text).toBe(text)
+  })
+  test("daf removes only the enclosing block, respecting marker length and kind", () => {
+    const remaining = text.slice(0, text.indexOf("~~~~log")) + "Keep this."
+    expect(edit(text, "last", ["d", "a", "f"]).text).toBe(remaining)
+    expect(edit(text, "~~~~log", ["v", "a", "f", "d"]).text).toBe(remaining)
+    expect(edit(text, "~~~~~", ["y", "i", "f"]).register.text).toBe(
+      "first\n~~~\nlast",
+    )
+  })
+  test("long backtick fences can quote a shorter fenced block", () => {
+    const buffer = "Intro\n  ````md\n```sh\nhello\n```\n  ````"
+    expect(edit(buffer, "hello", ["v", "i", "f", "y"]).register.text).toBe(
+      "```sh\nhello\n```",
+    )
+    expect(edit(buffer, "md", ["d", "a", "f"]).text).toBe("Intro")
+  })
+  test("a change into an empty block leaves the closing marker on a separate line", () => {
+    expect(edit("```ts\n```", "ts", ["c", "i", "f", "X", "escape"]).text).toBe(
+      "```ts\nX\n```",
+    )
+  })
+  test.each([
+    "prose only",
+    "    ```\ntext\n    ```",
+    "~~~log\nx\n```",
+    "prose\n```\nx\n```",
+    "prose\n~~~",
+  ])("incomplete or outside fence keeps the prompt intact: %s", (buffer) => {
+    expect(edit(buffer, buffer, ["d", "a", "f"])).toMatchObject({
+      text: buffer,
+      mode: "normal",
+      pending: false,
+    })
   })
 })

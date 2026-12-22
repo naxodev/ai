@@ -807,6 +807,50 @@ function quoteObjectRange(
   return { start: rangeStart, end: rangeEnd }
 }
 
+// Scan from the start to distinguish opening markers from closing markers.
+// A longer fence can contain literal examples of shorter fences.
+function fenceRange(
+  text: string,
+  offset: number,
+  around: boolean,
+): TextRange | null {
+  let open: { marker: string; start: number; body: number } | undefined
+  let start = 0
+  while (start < text.length) {
+    const newline = text.indexOf("\n", start)
+    const end = newline < 0 ? text.length : newline
+    const line = text.slice(start, end)
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    const run = marker?.[1]
+    const info = marker?.[2] ?? ""
+    if (run) {
+      if (!open) {
+        if (run[0] !== "`" || !info.includes("`"))
+          open = { marker: run, start, body: end + 1 }
+      } else if (
+        run[0] === open.marker[0] &&
+        run.length >= open.marker.length &&
+        !info.trim()
+      ) {
+        if (offset >= open.start && offset <= end) {
+          if (around)
+            return {
+              start: open.start,
+              end: Math.min(text.length, end + 1),
+              linewise: true,
+            }
+          // Preserve the newline that separates the body from the closing marker.
+          return { start: open.body, end: Math.max(open.body, start - 1) }
+        }
+        open = undefined
+      }
+    }
+    if (!open && end >= offset) return null
+    start = end + 1
+  }
+  return null
+}
+
 function textObjectRange(
   text: string,
   offset: number,
@@ -814,6 +858,8 @@ function textObjectRange(
   around: boolean,
   count: number,
 ) {
+  if (object === "fence")
+    return count === 1 ? fenceRange(text, offset, around) : null
   if (object === "word") return wordObjectRange(text, offset, around, count)
   if (object === "paren")
     return delimiterObjectRange(text, offset, "(", ")", around, count)
@@ -1552,6 +1598,13 @@ export function runActions(
         action.count,
       )
       if (range && action.operator) {
+        if (
+          action.object === "fence" &&
+          action.operator === "change" &&
+          range.start === range.end &&
+          editor.plainText[range.start] !== "\n"
+        )
+          replaceRange(editor, range.start, range.end, "\n", range.start)
         const applied = range.linewise
           ? (applyLineRange(
               editor,
@@ -1583,6 +1636,7 @@ export function runActions(
             }
         }
       } else if (range) {
+        if (action.object === "fence" && range.start === range.end) continue
         const end = retreatGraphemes(
           editor.plainText,
           range.end,
@@ -1603,10 +1657,12 @@ export function runActions(
         const active = reversed
           ? retreatGraphemes(editor.plainText, range.start, 1)
           : end
-        renderVisualEndpoints(editor, "character", anchor, active)
+        const kind =
+          action.object === "fence" && action.around ? "line" : "character"
+        renderVisualEndpoints(editor, kind, anchor, active)
         effects.transitionRuntime((next) => {
           if (!next.visual) return
-          next.visual.kind = "character"
+          next.visual.kind = kind
           next.visual.anchor = anchor
           next.visual.active = active
         })

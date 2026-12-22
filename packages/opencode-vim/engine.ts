@@ -25,7 +25,13 @@ export type CharacterFind = {
   target: string
 }
 export type TextObject =
-  "word" | "paren" | "brace" | "bracket" | "double-quote" | "single-quote"
+  | "word"
+  | "paren"
+  | "brace"
+  | "bracket"
+  | "double-quote"
+  | "single-quote"
+  | "fence"
 
 const enterKeys = new Set<EnterKey>(["i", "a", "A", "I", "o", "O"])
 const MAX_COUNT = 999
@@ -212,6 +218,7 @@ function findForKey(key: string): Omit<CharacterFind, "target"> | null {
 }
 
 function textObjectForKey(key: string): TextObject | null {
+  if (key === "f") return "fence"
   if (key === "w") return "word"
   if (key === "(") return "paren"
   if (key === "{") return "brace"

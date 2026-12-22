@@ -78,54 +78,59 @@ The package ships precompiled JavaScript for the supported OpenCode Bun host. Th
 
 ## Key Reference
 
-| Keys                            | Action                                          |
-| ------------------------------- | ----------------------------------------------- |
-| `escape`, `ctrl+[` in insert    | Enter normal mode                               |
-| `escape` in normal              | Cancel pending Vim input or the OpenCode action |
-| `i`, `a`, `A`, `I`              | Enter insert mode                               |
-| `o`, `O`                        | Open a line and enter insert mode               |
-| `ctrl+o`                        | Run one normal-mode command from insert mode    |
-| `h`, `j`, `k`, `l`              | Move left, down, up, or right                   |
-| `w`, `b`, `e`                   | Move by words                                   |
-| `W`, `B`, `E`                   | Move by whitespace-delimited big words          |
-| `f`, `F`, `t`, `T` + character  | Find or move till a character on the line       |
-| `;`, `,`                        | Repeat the last character find or reverse it    |
-| `0`, `^`, `$`                   | Move within the current line                    |
-| `%`                             | Move to the matching `()`, `{}`, or `[]`        |
-| `gg`, `G`                       | Move to the first or last line                  |
-| digits                          | Prefix a motion or operation with a count       |
-| `d`, `c`, `y` + motion          | Delete, change, or yank by motion               |
-| `dd`, `cc`, `yy`                | Delete, change, or yank complete lines          |
-| `iw`, `aw`                      | Select an inner word or a word with whitespace  |
-| `i(`/`a(`, `i{`/`a{`, `i[`/`a[` | Select inside or around paired delimiters       |
-| `i"`/`a"`, `i'`/`a'`            | Select inside or around quotes                  |
-| `x`, `X`, `D`, `C`              | Delete characters or to the end of the line     |
-| `p`, `P`                        | Paste after or before                           |
-| `r` + character                 | Replace characters                              |
-| `.`, `[count].`                 | Repeat the last change, optionally with a count |
-| `v`, `V`                        | Enter character or line visual mode             |
-| `o` in visual mode              | Swap the active visual endpoint                 |
-| `d`, `x`, `c`, `y` in visual    | Delete, change, or yank the selection           |
-| `C`, `S` in visual mode         | Change the selected lines                       |
-| `p`, `P` in visual mode         | Replace the selection from the unnamed register |
-| `r` + character in visual mode  | Replace each selected character                 |
-| `J`, `~` in visual mode         | Join selected lines or toggle selected case     |
-| `>`, `<` in visual mode         | Indent or outdent selected lines                |
-| `u`, `ctrl+r`                   | Undo or redo one Vim command                    |
-| `J`                             | Join lines                                      |
-| `return` in insert              | Submit through OpenCode's native input handling |
-| `return` in normal              | Submit with the native OpenCode binding         |
-| `ctrl+return` in insert         | Submit with the native OpenCode binding         |
-| `:`                             | Open the EX command dialog                      |
-| `/`                             | Open the session timeline                       |
-| `[`, `]`                        | Move the session view by half a page            |
-| `{`, `}`                        | Select the previous or next session message     |
-| `j`, `k` on empty input         | Select the next or previous prompt history item |
+| Keys                            | Action                                                        |
+| ------------------------------- | ------------------------------------------------------------- |
+| `escape`, `ctrl+[` in insert    | Enter normal mode                                             |
+| `escape` in normal              | Cancel pending Vim input or the OpenCode action               |
+| `i`, `a`, `A`, `I`              | Enter insert mode                                             |
+| `o`, `O`                        | Open a line and enter insert mode                             |
+| `ctrl+o`                        | Run one normal-mode command from insert mode                  |
+| `h`, `j`, `k`, `l`              | Move left, down, up, or right                                 |
+| `w`, `b`, `e`                   | Move by words                                                 |
+| `W`, `B`, `E`                   | Move by whitespace-delimited big words                        |
+| `f`, `F`, `t`, `T` + character  | Find or move till a character on the line                     |
+| `;`, `,`                        | Repeat the last character find or reverse it                  |
+| `0`, `^`, `$`                   | Move within the current line                                  |
+| `%`                             | Move to the matching `()`, `{}`, or `[]`                      |
+| `gg`, `G`                       | Move to the first or last line                                |
+| digits                          | Prefix a motion or operation with a count                     |
+| `d`, `c`, `y` + motion          | Delete, change, or yank by motion                             |
+| `dd`, `cc`, `yy`                | Delete, change, or yank complete lines                        |
+| `if`, `af`                      | Select the body or the whole Markdown fence around the cursor |
+| `iw`, `aw`                      | Select an inner word or a word with whitespace                |
+| `i(`/`a(`, `i{`/`a{`, `i[`/`a[` | Select inside or around paired delimiters                     |
+| `i"`/`a"`, `i'`/`a'`            | Select inside or around quotes                                |
+| `x`, `X`, `D`, `C`              | Delete characters or to the end of the line                   |
+| `p`, `P`                        | Paste after or before                                         |
+| `r` + character                 | Replace characters                                            |
+| `.`, `[count].`                 | Repeat the last change, optionally with a count               |
+| `v`, `V`                        | Enter character or line visual mode                           |
+| `o` in visual mode              | Swap the active visual endpoint                               |
+| `d`, `x`, `c`, `y` in visual    | Delete, change, or yank the selection                         |
+| `C`, `S` in visual mode         | Change the selected lines                                     |
+| `p`, `P` in visual mode         | Replace the selection from the unnamed register               |
+| `r` + character in visual mode  | Replace each selected character                               |
+| `J`, `~` in visual mode         | Join selected lines or toggle selected case                   |
+| `>`, `<` in visual mode         | Indent or outdent selected lines                              |
+| `u`, `ctrl+r`                   | Undo or redo one Vim command                                  |
+| `J`                             | Join lines                                                    |
+| `return` in insert              | Submit through OpenCode's native input handling               |
+| `return` in normal              | Submit with the native OpenCode binding                       |
+| `ctrl+return` in insert         | Submit with the native OpenCode binding                       |
+| `:`                             | Open the EX command dialog                                    |
+| `/`                             | Open the session timeline                                     |
+| `[`, `]`                        | Move the session view by half a page                          |
+| `{`, `}`                        | Select the previous or next session message                   |
+| `j`, `k` on empty input         | Select the next or previous prompt history item               |
 
 Yanks also update the system clipboard when a configured provider is available.
 `auto` uses `pbcopy` on macOS and PowerShell `Set-Clipboard` on Windows. The
 Windows provider remains named `clip` in configuration. On Linux it prefers
 `wl-copy` in Wayland sessions, then `xclip` and `xsel` when X11 is available.
+
+### Editing code in a prompt
+
+Place the cursor on a fenced block or its markers. Use `cif` to replace the body while keeping the language and fences. Use `daf` to remove the whole block or `vif` to select the contents. Backticks and tildes work with up to three leading spaces. The closing run must use the same marker and be at least as long. The commands leave unmatched blocks and text outside fences alone. They act on one block at a time.
 
 ## Limitations
 
