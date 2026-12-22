@@ -1,3 +1,10 @@
+import { createMusicSessionClient } from "@naxodev/music-core";
+import { createFakeProvider } from "../../music-core/session/provider.ts";
+import { startMusicSessionServer } from "../../music-core/session/server.ts";
+import {
+	resolveArtworkPresentation,
+	trackArtworkIdentity,
+} from "../extensions/music-dock/artwork.ts";
 import { expect, test } from "bun:test";
 import type {
 	ArtworkIdentity,
@@ -435,7 +442,12 @@ test("session client is created only for a live TUI start with Pi capabilities i
 	expect(options[0]).toMatchObject({
 		clientId: expect.stringMatching(/^pi-music-dock-/),
 		hostKind: "pi",
-		capabilities: ["state-replay", "transport", "native-artwork"],
+		capabilities: expect.arrayContaining([
+			"state-replay",
+			"transport",
+			"native-artwork",
+			"native-artwork-512k",
+		]),
 	});
 	expect(options[0]!.signal).toBeInstanceOf(AbortSignal);
 	expect(client.stateListeners.size).toBe(1);
@@ -1432,3 +1444,62 @@ test("one focus command reaches the real Pi panel while streaming and Escape res
 		await dock.shutdown();
 	}
 });
+
+test.skipIf(process.platform === "win32")(
+	"Pi negotiates large covers without catalog requests and legacy clients retain playback",
+	async () => {
+		const image = await Bun.file(
+			new URL("../../../docs/media/pi-music-dock/preview.png", import.meta.url),
+		).arrayBuffer();
+		expect(image.byteLength).toBeGreaterThan(64 * 1024);
+		const state = player("paused");
+		const identity = trackArtworkIdentity(state.track!);
+		const provider = createFakeProvider(state);
+		provider.setArtworkResult({
+			type: "available",
+			base64: Buffer.from(image).toString("base64"),
+		});
+		const socketPath = `/tmp/pi-cover-${crypto.randomUUID()}.sock`;
+		const options: ReconnectingMusicSessionClientOptions[] = [];
+		const dock = setup(async (opts) => {
+			options.push(opts);
+			return new FakeClient();
+		});
+		const server = await startMusicSessionServer({ socketPath }, provider);
+		try {
+			await dock.start();
+			await flush();
+			const offer = options[0]!;
+			for (const legacy of [false, true]) {
+				const client = await createMusicSessionClient({
+					...offer,
+					socketPath,
+					...(legacy ? { maxFrameBytes: 64 * 1024 } : {}),
+				});
+				try {
+					let queries = 0;
+					const cover = await resolveArtworkPresentation({
+						identity,
+						signal: new AbortController().signal,
+						loadNative: () => client.artwork(identity),
+						fetch: async () => {
+							queries++;
+							return Response.json({ results: [] });
+						},
+					});
+					expect(cover.kind).toBe(legacy ? "unavailable" : "ready");
+					expect(queries).toBe(legacy ? 1 : 0);
+					await expect(client.play()).resolves.toMatchObject({
+						action: "play",
+					});
+				} finally {
+					client.dispose();
+				}
+			}
+		} finally {
+			await dock.shutdown();
+			await server.close();
+		}
+	},
+	15_000,
+);

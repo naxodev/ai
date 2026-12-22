@@ -11,6 +11,7 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 import {
+	baselineCapabilities,
 	createReconnectingMusicSessionClient,
 	type ArtworkIdentity,
 	type MusicSessionConnectionLifecycle,
@@ -780,7 +781,7 @@ export function createMusicDock(
 		const options: ReconnectingMusicSessionClientOptions = {
 			clientId: `pi-music-dock-${++clientSequence}`,
 			hostKind: "pi",
-			capabilities: ["state-replay", "transport", "native-artwork"],
+			capabilities: [...baselineCapabilities],
 			signal: session.acquisitionAbort.signal,
 		};
 		session.acquisition = Promise.resolve()

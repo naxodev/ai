@@ -32,6 +32,8 @@ Read the [music session architecture field guide](../../docs/music-session-archi
 
 ### Terminal image support
 
+Pi offers the shared 512 KiB native artwork capability. A legacy peer retains its smaller response budget. A rejected cover does not interrupt transport.
+
 Native album artwork renders through `pi-tui` `Image` when the terminal supports Kitty, iTerm2, Ghostty, WezTerm, or Warp graphics. Other terminals, missing artwork, and unsupported image bytes show a short text placeholder. MIME type is detected locally from bounded base64 or downloaded bytes (PNG, JPEG, GIF, WebP only). The session protocol is not widened for Content-Type.
 
 When native artwork is unavailable, too large for the daemon bound, unsupported, or fails with a provider error, the panel uses the [shared host-side catalog acquisition policy](../music-core/README.md#host-side-catalog-artwork). Pi requests and validates PNG bytes because its Kitty image path declares PNG. Image sniffing, dimension limits, and rendering stay local. Track changes, reload, and shutdown abort obsolete acquisition and fence late results.
@@ -88,12 +90,13 @@ Slash commands are the reliable fallback when a terminal does not forward a shor
 
 After `/music-focus`:
 
-| Key    | Action                          |
-| ------ | ------------------------------- |
-| Space  | Play or pause                   |
-| Left   | Previous track                  |
-| Right  | Next track                      |
-| Escape | Unfocus; return input to editor |
+| Key         | Action                               |
+| ----------- | ------------------------------------ |
+| Space       | Play or pause                        |
+| Left        | Previous track                       |
+| Right       | Next track                           |
+| `[` and `]` | Seek ten seconds backward or forward |
+| Escape      | Unfocus; return input to editor      |
 
 The panel is `nonCapturing` by default, so the editor keeps normal input until you focus it.
 
