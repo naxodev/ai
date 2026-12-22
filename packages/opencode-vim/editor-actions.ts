@@ -161,12 +161,11 @@ function advanceGraphemes(
   count: number,
   limit = text.length,
 ) {
+  if (offset >= limit || count <= 0) return offset
   let end = offset
-  for (const segment of graphemeSegments(text)) {
-    if (segment.index < offset) continue
-    if (count-- <= 0) break
-    end = Math.min(limit, segment.index + segment.segment.length)
-    if (end >= limit) break
+  for (const segment of graphemes.segment(text.slice(offset, limit))) {
+    end = offset + segment.index + segment.segment.length
+    if (--count === 0) break
   }
   return end
 }
@@ -177,10 +176,12 @@ function retreatGraphemes(
   count: number,
   limit = 0,
 ) {
-  const starts = graphemeSegments(text)
-    .map((segment) => segment.index)
-    .filter((index) => index < offset && index >= limit)
-  return starts[Math.max(0, starts.length - count)] ?? limit
+  if (offset <= limit || count <= 0) return offset
+  const segments = graphemes.segment(text.slice(limit, offset))
+  let position = offset - limit
+  while (count-- > 0 && position > 0)
+    position = segments.containing(position - 1)?.index ?? 0
+  return limit + position
 }
 
 function lastGraphemeStart(text: string) {
@@ -876,11 +877,10 @@ function move(
     else editor.cursorOffset = target
   }
   if (key === "$") {
-    const row = Math.min(
-      rowAt(editor.plainText, editor.cursorOffset) + count - 1,
-      editor.lineCount - 1,
-    )
-    const bounds = lineBounds(editor.plainText, rowStart(editor.plainText, row))
+    const text = editor.plainText
+    let bounds = lineBounds(text, editor.cursorOffset)
+    for (let n = 1; n < count && bounds.end < text.length; n++)
+      bounds = lineBounds(text, bounds.end + 1)
     const target = retreatGraphemes(
       editor.plainText,
       bounds.end,

@@ -16,6 +16,28 @@ describe("Neovim parity", () => {
       ])
     },
   )
+  test("line ends use complete graphemes at nonzero offsets and stop at empty lines", () => {
+    expectParity([
+      {
+        name: "combining mark",
+        text: "prefix\nabcé́\nend",
+        cursor: 7,
+        keys: ["$"],
+      },
+      {
+        name: "emoji",
+        text: "prefix\nabc😀\nend",
+        cursor: 0,
+        keys: ["2", "$"],
+      },
+      {
+        name: "empty line",
+        text: "prefix\n\nend",
+        cursor: 1,
+        keys: ["2", "$"],
+      },
+    ])
+  })
   test("motions preserve Vim cursor semantics across lines, words, counts, and UTF-8 bytes", () => {
     expectParity([
       {
