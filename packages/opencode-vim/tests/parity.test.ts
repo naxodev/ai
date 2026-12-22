@@ -8,6 +8,14 @@ import {
 } from "./parity-harness.ts"
 
 describe("Neovim parity", () => {
+  test.each(["G", "1G", "2G", "dG", "d1G", "1dG", "2dG", "V1Gy", "VGy"])(
+    "%s preserves the direction of a counted line jump",
+    (keys) => {
+      expectParity([
+        { name: keys, text: "one\ntwo\nthree", cursor: 4, keys: [...keys] },
+      ])
+    },
+  )
   test("motions preserve Vim cursor semantics across lines, words, counts, and UTF-8 bytes", () => {
     expectParity([
       {

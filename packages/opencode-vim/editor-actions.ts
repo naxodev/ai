@@ -1354,6 +1354,8 @@ function repeatableAction(action: VimAction) {
 
 function withRepeatCount(action: VimAction, count?: number): VimAction {
   if (!count || !("count" in action)) return { ...action }
+  if (action.type === "operator-motion" && action.key === "G")
+    return { ...action, key: "gg", count }
   return { ...action, count } as VimAction
 }
 
