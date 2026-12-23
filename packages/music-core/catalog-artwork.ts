@@ -1,5 +1,17 @@
 /** Host-side catalog policy. No daemon state, image decoding, or presentation cache. */
 import { Effect, Schedule } from "effect"
+export type ArtworkMode = "catalog" | "native" | "off"
+
+/** Unknown explicit settings never authorize sending recording details to a catalog. */
+export function resolveArtworkMode(
+  option: unknown,
+  environment: string | undefined,
+): ArtworkMode {
+  const value = option === undefined ? environment : option
+  if (value === undefined || value === "catalog") return "catalog"
+  return value === "off" ? "off" : "native"
+}
+
 export type CatalogTarget = {
   title: string
   artist: string

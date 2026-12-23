@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { ProviderStatus, RevisionedState } from "../index.ts"
 import {
   baselineCapabilities,
+  resolveArtworkMode,
   createReconnectingMusicSessionClient,
   createSystemMedia,
   PROTOCOL,
@@ -74,4 +75,13 @@ test("legacy clock exports retain their behavior without affecting backend clock
       now: 1_003_000,
     }),
   ).toEqual({ progress_ms: 20_000, is_playing: false })
+})
+
+test("only a missing host value inherits the environment and only catalog mode permits remote requests", () => {
+  expect(resolveArtworkMode(undefined, undefined)).toBe("catalog")
+  expect(resolveArtworkMode(undefined, "off")).toBe("off")
+  expect(resolveArtworkMode("native", "catalog")).toBe("native")
+  expect(resolveArtworkMode("catalog", "off")).toBe("catalog")
+  for (const setting of [null, false, "", "typo", "Catalog", {}])
+    expect(resolveArtworkMode(setting, "catalog")).toBe("native")
 })

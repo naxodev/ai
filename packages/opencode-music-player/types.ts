@@ -11,13 +11,7 @@ import {
 export type { Device, MusicError } from "@naxodev/music-core"
 export { formatMs, isMac }
 
-export type ArtworkMode = "catalog" | "native" | "off"
-
-/** Unknown settings must not send recording details to the catalog. */
-export function artworkMode(value: unknown): ArtworkMode {
-  if (value === undefined || value === "catalog") return "catalog"
-  return value === "off" ? "off" : "native"
-}
+export type { ArtworkMode } from "@naxodev/music-core"
 
 export type Artwork = {
   id: string

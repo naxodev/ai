@@ -1,10 +1,13 @@
 /** @jsxImportSource @opentui/solid */
-import { sameTrackIdentity, retainTrackIdentity } from "@naxodev/music-core"
+import {
+  sameTrackIdentity,
+  retainTrackIdentity,
+  resolveArtworkMode,
+} from "@naxodev/music-core"
 import { Plugin } from "@opencode/plugin/tui"
 import { createSessionSystemMedia, openNowPlayingApp } from "./system-media.ts"
 import {
   isMac,
-  artworkMode,
   type ArtworkMode,
   mergeArtworkCompletion,
   mergePlayerSnapshot,
@@ -77,9 +80,9 @@ export function createController(
   context: Context,
   dependencies: ControllerDependencies = controllerDependencies,
 ): Controller {
-  const configured = context.options?.artwork
-  const mode = artworkMode(
-    configured === undefined ? process.env.NAXODEV_MUSIC_ARTWORK : configured,
+  const mode = resolveArtworkMode(
+    context.options?.artwork,
+    process.env.NAXODEV_MUSIC_ARTWORK,
   )
   const [session, setSessionStore] = context.storage.memory<SessionStore>(
     mode === "catalog"

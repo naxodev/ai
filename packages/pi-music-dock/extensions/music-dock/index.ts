@@ -12,6 +12,8 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	baselineCapabilities,
+	resolveArtworkMode,
+	type ArtworkMode,
 	createReconnectingMusicSessionClient,
 	type ArtworkIdentity,
 	type MusicSessionConnectionLifecycle,
@@ -63,7 +65,7 @@ type ClientFactory = (
 ) => Promise<ReconnectingMusicSessionClient>;
 
 type LiveSession = {
-	readonly artworkMode: "catalog" | "native" | "off";
+	readonly artworkMode: ArtworkMode;
 	readonly id: symbol;
 	active: boolean;
 	readonly ui: ExtensionContext["ui"];
@@ -747,16 +749,10 @@ export function createMusicDock(
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.mode !== "tui" || !ctx.hasUI) return;
 		await shutdown(currentSession);
-		const flag = pi.getFlag?.("music-artwork");
-		const choice =
-			flag === undefined ? process.env.NAXODEV_MUSIC_ARTWORK : flag;
-		// A typo should never opt the user into external catalog queries.
-		const artworkMode =
-			choice === undefined || choice === "catalog"
-				? "catalog"
-				: choice === "off"
-					? "off"
-					: "native";
+		const artworkMode = resolveArtworkMode(
+			pi.getFlag?.("music-artwork"),
+			process.env.NAXODEV_MUSIC_ARTWORK,
+		);
 		const session: LiveSession = {
 			artworkMode,
 			id: Symbol(),
