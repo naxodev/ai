@@ -372,6 +372,17 @@ class Client implements MusicSessionClient {
       )
     if (this.#failure)
       return Promise.reject(new MusicSessionClientError(this.#failure))
+    // The server may be processing an earlier request on this socket.
+    const scoped =
+      action === "seek" && this.negotiatedCapabilities.includes("seek-revision")
+    if (scoped && !this.#state?.state.track)
+      return Promise.reject(
+        new MusicSessionClientError({
+          code: "INVALID_SEEK",
+          message: "No recording is playing.",
+          retryable: false,
+        }),
+      )
     const requestId = this.admitRequest()
     if (requestId instanceof MusicSessionClientError)
       return Promise.reject(requestId)
@@ -390,6 +401,7 @@ class Client implements MusicSessionClient {
             type: "transport",
             action,
             ...(positionMs === undefined ? {} : { positionMs }),
+            ...(scoped ? { observedRevision: this.#state!.revision } : {}),
             requestId,
           }),
           (error) => {

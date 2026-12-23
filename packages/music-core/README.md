@@ -42,6 +42,8 @@ Command acknowledgements settle loading and error feedback. Hosts update playbac
 
 ### Seek ownership
 
+Clients and servers that negotiate `seek-revision` attach the last observed playback revision to each seek. The daemon rejects requests from before the current recording began, including requests delayed on a socket behind a skip. New progress samples and metadata updates for the same song keep earlier seeks valid. A legacy peer can still seek without a revision, with checks starting when the daemon receives the command.
+
 The daemon checks the recording again before issuing a queued seek. A track change rejects a stale request with `INVALID_SEEK`. An acknowledgment for a seek already sent to the provider cannot move the new track's displayed position. Provider commands already issued cannot be recalled.
 
 ### Host-side catalog artwork

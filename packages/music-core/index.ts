@@ -36,7 +36,11 @@ export {
 } from "./clock.ts"
 
 // reconcile
-export { mergePlayer, sameTrackIdentity } from "./reconcile.ts"
+export {
+  mergePlayer,
+  sameTrackIdentity,
+  retainTrackIdentity,
+} from "./reconcile.ts"
 
 // waveform engine
 export type { WaveEngine, WaveFrame } from "./waveform.ts"

@@ -4964,6 +4964,7 @@ test("explicit client exposes current negotiated revision and capabilities", asy
       "transport",
       "native-artwork",
       "native-artwork-512k",
+      "seek-revision",
     ])
   } finally {
     client?.dispose()

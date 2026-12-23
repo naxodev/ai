@@ -102,6 +102,7 @@ type Coordinator = {
   readonly submit: (
     action: TransportAction,
     positionMs?: number,
+    observedRevision?: number,
   ) => Effect.Effect<{ readonly action: TransportAction }, SessionCommandError>
 }
 export type MusicSessionServer = {
@@ -932,21 +933,33 @@ const connection = (
           "UNSUPPORTED_CAPABILITY",
           "transport capability was not negotiated",
         )
+      if (
+        request.action === "seek" &&
+        session.capabilities.includes("seek-revision") &&
+        request.observedRevision === undefined
+      )
+        return yield* reject(
+          request,
+          "INVALID_SEEK",
+          "The observed playback revision is required.",
+        )
       yield* Effect.sync(() =>
         invokeHook(() => hooks.onCommandAdmission?.(request.action)),
       )
-      return yield* coordinator.submit(request.action, request.positionMs).pipe(
-        Effect.matchEffect({
-          onSuccess: (result) => send(response(request.requestId, result)),
-          onFailure: (error) =>
-            send(
-              failure(
-                request.requestId,
-                protocolError(error.code, error.message),
+      return yield* coordinator
+        .submit(request.action, request.positionMs, request.observedRevision)
+        .pipe(
+          Effect.matchEffect({
+            onSuccess: (result) => send(response(request.requestId, result)),
+            onFailure: (error) =>
+              send(
+                failure(
+                  request.requestId,
+                  protocolError(error.code, error.message),
+                ),
               ),
-            ),
-        }),
-      )
+          }),
+        )
     })
     yield* Effect.forever(
       Queue.take(input).pipe(

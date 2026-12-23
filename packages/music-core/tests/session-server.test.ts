@@ -2505,6 +2505,132 @@ test("two socket admissions retain FIFO order while the first transport blocks",
   }
 })
 
+test("a seek sent on the same socket behind a blocked skip cannot apply to its replacement", async () => {
+  const path = socketPath("queued-seek")
+  const provider = createFakeProvider()
+  const recording = (name: string) => ({
+    ...provider.state,
+    track: {
+      id: name,
+      name,
+      artists: "artist",
+      album: "album",
+      duration_ms: 190_000,
+      uri: "system:" + name,
+    },
+  })
+  provider.state = recording("A")
+  const started = Promise.withResolvers<void>()
+  const original = provider.transport.bind(provider)
+  provider.transport = async (action, positionMs) => {
+    if (action === "next") started.resolve()
+    return original(action, positionMs)
+  }
+  const server = await startMusicSessionServer({ socketPath: path }, provider)
+  const pi = await createMusicSessionClient({
+    socketPath: path,
+    clientId: "seek-pi",
+    hostKind: "pi",
+  })
+  const until = (name: string) =>
+    new Promise<void>((resolve) =>
+      pi.subscribeState(({ state }) => {
+        if (state.track?.name === name) resolve()
+      }),
+    )
+  try {
+    await until("A")
+    provider.blockTransport()
+    const next = pi.next()
+    await started.promise
+    const queued = pi.seek(10_000).then(
+      () => "issued",
+      (e) => e.code,
+    )
+    const received = until("B")
+    provider.state = recording("B")
+    provider.emit({ type: "snapshot", state: provider.state })
+    await received
+    provider.releaseTransport()
+    await next
+    expect(await queued).toBe("INVALID_SEEK")
+    expect(provider.calls).toEqual(["next"])
+    await pi.seek(2_000)
+    expect(provider.calls).toEqual(["next", "seek"])
+  } finally {
+    provider.releaseTransport()
+    pi.dispose()
+    await server.close()
+  }
+})
+
+test("same-song progress samples preserve a pending seek and transport-only clients can still seek", async () => {
+  const path = socketPath("seek-progress")
+  const provider = createFakeProvider()
+  provider.state = {
+    ...provider.state,
+    track: {
+      id: "A",
+      name: "A",
+      artists: "",
+      album: "",
+      duration_ms: 120_000,
+      uri: "system:A",
+    },
+  }
+  const entered = Promise.withResolvers<void>()
+  const send = provider.transport.bind(provider)
+  provider.transport = async (action, position) => {
+    if (action === "play") entered.resolve()
+    await send(action, position)
+  }
+  const server = await startMusicSessionServer({ socketPath: path }, provider)
+  const client = await createMusicSessionClient({
+    socketPath: path,
+    clientId: "current-seek",
+    hostKind: "test",
+  })
+  let legacy: Awaited<ReturnType<typeof createMusicSessionClient>> | undefined
+  try {
+    await new Promise<void>((resolve) =>
+      client.subscribeState(({ state }) => {
+        if (state.track) resolve()
+      }),
+    )
+    provider.blockTransport()
+    const playing = client.play()
+    await entered.promise
+    const pending = client.seek(1000)
+    const heard = new Promise<void>((resolve) =>
+      client.subscribeState(({ state }) => {
+        if (state.track?.artists === "Artist") resolve()
+      }),
+    )
+    provider.state = {
+      ...provider.state,
+      track: { ...provider.state.track!, artists: "Artist" },
+      progress_ms: 120,
+    }
+    provider.emit({ type: "snapshot", state: provider.state })
+    await heard
+    provider.releaseTransport()
+    await Promise.all([playing, pending])
+    legacy = await createMusicSessionClient({
+      socketPath: path,
+      clientId: "legacy-seek",
+      hostKind: "test",
+      capabilities: ["state-replay", "transport"],
+    })
+    await legacy.seek(2000)
+    expect(provider.calls).toEqual(["play", "seek", "seek"])
+  } finally {
+    provider.releaseTransport()
+    client.dispose()
+    legacy?.dispose()
+    await server.close()
+  }
+})
+
 test("mixed-host Pi and OpenCode clients share FIFO and survive Pi reload", async () => {
   const path = socketPath("mixed-host")
   const provider = createFakeProvider()

@@ -174,6 +174,14 @@ describe("session protocol", () => {
       { type: "transport", requestId: 1, action: "seek" },
       { type: "transport", requestId: 1, action: "play", positionMs: 0 },
       { type: "transport", requestId: 1, action: "seek", positionMs: -1 },
+      {
+        type: "transport",
+        requestId: 1,
+        action: "seek",
+        positionMs: 100,
+        observedRevision: -2,
+      },
+      { type: "transport", requestId: 1, action: "play", observedRevision: 2 },
     ])
       expect(() => decodeRequest(request)).toThrow()
     expect(() =>
