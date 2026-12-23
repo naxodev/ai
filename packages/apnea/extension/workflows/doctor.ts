@@ -2,6 +2,7 @@ import { basename } from "node:path"
 import { Effect, Result } from "effect"
 import { ok } from "../result.ts"
 import { Config } from "../services/config.ts"
+import { hasProfileCommand } from "../schema/config.ts"
 import { Herdr } from "../services/herdr.ts"
 import { Vcs } from "../services/vcs.ts"
 
@@ -47,11 +48,7 @@ export const doctorWorkflow = Effect.fn("Apnea.doctor")(function* (
     }),
   )
   const incompleteProfiles = Object.entries(settings?.profiles ?? {})
-    .filter(
-      ([, profile]) =>
-        !profile.cmd_interactive?.[0]?.trim() &&
-        !profile.cmd_oneshot?.[0]?.trim(),
-    )
+    .filter(([, profile]) => !hasProfileCommand(profile))
     .map(([name]) => name)
   const ready =
     incompleteProfiles.length === 0 &&

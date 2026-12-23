@@ -645,7 +645,7 @@ export const dispatchWorkflow = (
         state.plan_review_input = { digest, ...(attempt ? { attempt } : {}) }
         state.phase_count_hint =
           accepted.success.frontmatter.phase_count ?? null
-      } else if (state.verify_format || state.plan_review_input) {
+      } else {
         return yield* new ArtifactInvalid({
           artifact: plan,
           message: "Restore the plan before requesting review.",
@@ -672,21 +672,24 @@ export const dispatchWorkflow = (
         )
         state.current_phase_package = pkg
       }
-      if (packageDigest) {
-        const change = yield* vcsSvc.reviewFingerprint(root, state.vcs)
-        const prior = state.review_inputs
-        if (
-          redeliver &&
-          (state.invalidated_review === "code_review" ||
-            !prior ||
-            prior.change !== change ||
-            prior.phase_package !== packageDigest)
-        ) {
-          artifactAbs = freshReviewPath(roundDir)
-          artifactRel = rel(artifactAbs, root)
-        }
-        state.review_inputs = { phase_package: packageDigest, change }
+      if (!packageDigest)
+        return yield* new ArtifactInvalid({
+          artifact: pkg,
+          message: "Restore the phase package before requesting review.",
+        })
+      const change = yield* vcsSvc.reviewFingerprint(root, state.vcs)
+      const prior = state.review_inputs
+      if (
+        redeliver &&
+        (state.invalidated_review === "code_review" ||
+          !prior ||
+          prior.change !== change ||
+          prior.phase_package !== packageDigest)
+      ) {
+        artifactAbs = freshReviewPath(roundDir)
+        artifactRel = rel(artifactAbs, root)
       }
+      state.review_inputs = { phase_package: packageDigest, change }
     }
 
     delete state.invalidated_review

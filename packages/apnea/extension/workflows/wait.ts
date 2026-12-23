@@ -203,7 +203,7 @@ export const waitWorkflow = (
     if (state.invalidated_review)
       return yield* new GateRefused({
         gate: "reviewer_clean_tree",
-        message: invalidReviewHint(state.invalidated_review),
+        message: invalidReviewHint(state.invalidated_review, state),
       })
 
     const cfg = yield* config.load(root)
@@ -352,7 +352,7 @@ export const waitWorkflow = (
       yield* store.save(state, root)
       return yield* new GateRefused({
         gate: "reviewer_clean_tree",
-        message: reason + " " + invalidReviewHint(kind),
+        message: reason + " " + invalidReviewHint(kind, state),
         details: { artifact: pendingArtifact },
       })
     })
@@ -399,6 +399,14 @@ export const waitWorkflow = (
             )
         }
 
+        if (
+          kind === "plan_review" &&
+          !state.plan_review_input &&
+          fm.verdict === "APPROVED"
+        )
+          return yield* invalidateReview(
+            "The old review has no record of the submitted plan.",
+          )
         if (kind === "plan_review" && state.plan_review_input) {
           const file = planPath(root, state.run_id)
           if (

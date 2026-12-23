@@ -14,7 +14,7 @@ import { itEffect } from "../test/it-effect.ts"
 import { RunStoreLive } from "../services/run-store.ts"
 import { Herdr } from "../services/herdr.ts"
 import { PERSISTED_INPUT_MAX_BYTES } from "../services/file-system.ts"
-import { briefFiles } from "../test/briefs.ts"
+import { briefFiles, planFixture, reviewedPlan } from "../test/briefs.ts"
 import { dispatchWorkflow } from "./dispatch.ts"
 import {
   DEFAULT_BUDGET_MS,
@@ -64,6 +64,9 @@ function seedFs(state: RunState, files: Record<string, string> = {}) {
   return makeFakeFileSystem({
     [statePath(ROOT)]: `${JSON.stringify(state, null, 2)}\n`,
     ...briefFiles("/pkg"),
+    ...(state.plan_review_input
+      ? { [ROOT + "/" + planFixture.path]: planFixture.text }
+      : {}),
     ...files,
   })
 }
@@ -300,6 +303,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
     () => {
       const state = baseState({
         step: "plan_review",
+        plan_review_input: reviewedPlan,
         pending_artifact: ".apnea/artifacts/plan-review/round-1.md",
         pending_role: "reviewer",
       })
@@ -460,6 +464,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
     const fsFake = seedFs(
       baseState({
         step: "plan_review",
+        plan_review_input: reviewedPlan,
         pending_artifact: review,
         pending_role: "reviewer",
       }),
@@ -501,6 +506,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
     const fsFake = seedFs(
       baseState({
         step: "plan_review",
+        plan_review_input: reviewedPlan,
         pending_artifact: review,
         pending_role: "reviewer",
         required_rework: "plan",
@@ -727,6 +733,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         step: "coding",
         pending_artifact: ".apnea/artifacts/phase-01/round-1/coder-result.md",
         pending_role: "coder",
+        pending_delivery: "interactive",
         pending_pane_id: "pane-1",
       })
       const fsFake = seedFs(state)
@@ -760,6 +767,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         step: "coding",
         pending_artifact: ".apnea/artifacts/phase-01/round-1/coder-result.md",
         pending_role: "coder",
+        pending_delivery: "interactive",
         pending_pane_id: "pane-1",
       })
       const fsFake = seedFs(state)
@@ -1171,6 +1179,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
       const fs = seedFs(
         baseState({
           step: "plan_review",
+          plan_review_input: reviewedPlan,
           pending_artifact: review,
           pending_role: "reviewer",
           reviewer_tree_fingerprint: "reviewed",
@@ -1216,6 +1225,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
       const fs = seedFs(
         baseState({
           step: "plan_review",
+          plan_review_input: reviewedPlan,
           pending_artifact: review,
           pending_role: "reviewer",
           reviewer_tree_fingerprint: "reviewed",

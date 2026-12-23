@@ -345,6 +345,51 @@ for (const kind of ["plan_review", "code_review"] as const)
     )
   }, 30_000)
 
+test("legacy code review redelivery cannot clear an invalidation while its package is missing", async () => {
+  const f = fixture()
+  await f.ok("start", "Old manual review")
+  await f.complete("plan", done + "One change.")
+  await f.complete("plan_review", approved)
+  const file = await f.complete("phase_package", pkg())
+  f.write("greeting.txt", "hello\n")
+  await f.complete("code", done + "Wrote greeting.")
+  const review = await f.dispatch("code_review")
+  const saved = JSON.parse(f.read(".apnea/state.json"))
+  delete saved.verify_format
+  f.write(".apnea/state.json", JSON.stringify(saved))
+  f.write(review, approved)
+  const path = join(f.home, "repo", file)
+  renameSync(path, path + ".backup")
+  expect((await f.call("wait")).ok).toBe(false)
+  expect((await f.call("dispatch", "code_review", "--redeliver")).ok).toBe(
+    false,
+  )
+  expect(f.fresh("resume").data?.state).toMatchObject({
+    invalidated_review: "code_review",
+  })
+  renameSync(path + ".backup", path)
+  const fresh = await f.ok("dispatch", "code_review", "--redeliver")
+  expect(fresh.data?.artifact).not.toBe(review)
+  expect(f.read(review)).toBe(approved)
+}, 30_000)
+
+test("a legacy plan review without its digest cannot approve a rewritten plan", async () => {
+  const f = fixture()
+  await f.ok("start", "Old plan")
+  const file = await f.complete("plan", done + "Original plan")
+  const review = await f.dispatch("plan_review")
+  const saved = JSON.parse(f.read(".apnea/state.json"))
+  delete saved.plan_review_input
+  f.write(".apnea/state.json", JSON.stringify(saved))
+  f.write(file, done + "Revised plan")
+  f.write(review, approved)
+  expect((await f.call("wait")).ok).toBe(false)
+  const fresh = await f.ok("dispatch", "plan_review", "--redeliver")
+  expect(fresh.data?.artifact).not.toBe(review)
+  f.write(String(fresh.data?.artifact), approved)
+  expect((await f.ok("wait")).data?.step).toBe("phase_packaging")
+}, 30_000)
+
 test("one recommendation drives two phases through both rework paths and a restart", async () => {
   const f = fixture()
   f.identify()

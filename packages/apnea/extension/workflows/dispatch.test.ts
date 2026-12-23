@@ -23,7 +23,7 @@ import {
   decodeGlobalConfig,
   decodeProjectConfig,
 } from "../schema/config.ts"
-import { briefFiles } from "../test/briefs.ts"
+import { briefFiles, planFixture, reviewedPlan } from "../test/briefs.ts"
 import { dispatchWorkflow } from "./dispatch.ts"
 import { waitWorkflow } from "./wait.ts"
 import { abandonWorkflow } from "./abandon.ts"
@@ -268,6 +268,7 @@ describe("dispatchWorkflow (fake layers)", () => {
             current_phase_package: pkg,
             required_rework: kind === "code_review" ? null : kind,
           }),
+          { [ROOT + "/" + pkg]: "Original package" },
         )
         const { layer } = layerOf(fake, { herdr: { enabled: false } })
         return Effect.gen(function* () {
@@ -448,7 +449,9 @@ describe("dispatchWorkflow (fake layers)", () => {
   itEffect(
     "reviewer dispatch records reviewer_tree_fingerprint (dirty-reviewer check is worthless without it)",
     () => {
-      const fsFake = seedFs(baseState({ step: "plan_review" }))
+      const fsFake = seedFs(baseState({ step: "plan_review" }), {
+        [ROOT + "/" + planFixture.path]: planFixture.text,
+      })
       const { layer, fakeFs } = layerOf(fsFake, {
         herdr: { enabled: false },
         vcs: { fingerprint: "M some/file.ts" },
@@ -1062,7 +1065,10 @@ describe("dispatchWorkflow (fake layers)", () => {
   itEffect(
     "review status done without verdict remains incomplete and reaches liveness validation",
     () => {
-      const fsFake = seedFs(baseState({ step: "code_review" }))
+      const fsFake = seedFs(baseState({ step: "code_review" }), {
+        [ROOT + "/.apnea/artifacts/phase-01/round-1/phase-package.md"]:
+          "Original package",
+      })
       const first = layerOf(fsFake)
       return Effect.gen(function* () {
         yield* dispatchWorkflow({ kind: "code_review" }, ROOT)
@@ -1223,6 +1229,9 @@ describe("dispatchWorkflow (fake layers)", () => {
               : ".apnea/artifacts/phase-01/round-1/code-review.md"
           const state = baseState({
             step: testCase.step,
+            ...(testCase.kind === "plan_review"
+              ? { plan_review_input: reviewedPlan }
+              : {}),
             rounds:
               testCase.kind === "plan_review"
                 ? { plan_review: 1 }
@@ -1234,6 +1243,7 @@ describe("dispatchWorkflow (fake layers)", () => {
             pending_pane_label: "apnea:reviewer:existing",
           })
           const files = {
+            [ROOT + "/" + planFixture.path]: planFixture.text,
             [`${ROOT}/${artifact}`]: `---\n${testCase.frontmatter}\n---\nReview body.\n`,
           }
           const redeliveryFs = seedFs(state, files)
@@ -1504,6 +1514,7 @@ describe("dispatchWorkflow (fake layers)", () => {
               step: testCase.step,
               role_panes: { [testCase.role]: remembered },
             }),
+            { [ROOT + "/" + planFixture.path]: planFixture.text },
           )
           const testLayer = layerOf(fsFake, {
             cfg,

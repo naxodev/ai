@@ -32,8 +32,20 @@ export const LEGAL_TOOLS: Record<
 
 export type ToolName = (typeof LEGAL_TOOLS)[Step][number]
 
-export const invalidReviewHint = (kind: "plan_review" | "code_review") =>
-  `Check the changes and stop the previous reviewer. Then run apnea dispatch ${kind} --redeliver for a fresh review.`
+type Delivery = Pick<RunState, "pending_delivery" | "pending_pane_id">
+const unclearOwnership = (state: Delivery) =>
+  state.pending_delivery === null ||
+  (state.pending_delivery === "interactive") !==
+    (state.pending_pane_id !== null)
+const unclearOwnershipHint =
+  "The previous worker cannot be identified safely. Inspect and stop all work. Use apnea abandon to preview recovery before starting a fresh run."
+export const invalidReviewHint = (
+  kind: "plan_review" | "code_review",
+  state: Delivery,
+) =>
+  unclearOwnership(state)
+    ? unclearOwnershipHint
+    : `Check the changes and stop the previous reviewer. Then run apnea dispatch ${kind} --redeliver for a fresh review.`
 
 export const reviewTimeoutHint =
   "The review checks ran out of time. Inspect the repository, then run apnea wait --budget=240000 in a local terminal with a longer timeout."
@@ -51,6 +63,8 @@ export function nextAfter(
     | "step"
     | "pending_commit"
     | "pending_artifact"
+    | "pending_delivery"
+    | "pending_pane_id"
     | "phase_index"
     | "phase_count_hint"
     | "rounds"
@@ -73,7 +87,7 @@ export function nextAfter(
   if (cap === null)
     return { human_next: "Repair the Apnea configuration, then resume." }
   if (state.invalidated_review)
-    return { human_next: invalidReviewHint(state.invalidated_review) }
+    return { human_next: invalidReviewHint(state.invalidated_review, state) }
   if (state.pending_artifact && state.pending_recovery === "review_timeout")
     return { human_next: reviewTimeoutHint }
   if (
@@ -81,6 +95,7 @@ export function nextAfter(
     state.pending_recovery &&
     state.pending_recovery !== "review_retry"
   ) {
+    if (unclearOwnership(state)) return { human_next: unclearOwnershipHint }
     const pending = inferKind(state.pending_artifact)
     const retry = Result.isSuccess(pending)
       ? `apnea dispatch ${pending.success} --redeliver`

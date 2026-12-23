@@ -63,6 +63,8 @@ describe("nextAfter", () => {
   const idle = {
     pending_commit: null,
     pending_artifact: null,
+    pending_delivery: null,
+    pending_pane_id: null,
     required_rework: null,
     rounds: {},
     phase_index: 1,
@@ -120,6 +122,20 @@ describe("nextAfter", () => {
     })
   })
 
+  test("an unowned legacy review explains the human recovery path without suggesting a refused redelivery", () => {
+    for (const pending_delivery of [null, "interactive"] as const) {
+      const next = nextAfter({
+        ...idle,
+        step: "plan_review",
+        pending_artifact: ".apnea/artifacts/plan-review/round-1.md",
+        pending_delivery,
+        pending_pane_id: null,
+        invalidated_review: "plan_review",
+      })
+      expect(next.human_next).toContain("apnea abandon")
+      expect(next.human_next).not.toContain("--redeliver")
+    }
+  })
   test("done suggests nothing", () => {
     expect(nextAfter({ ...idle, step: "done" }).next).toBeUndefined()
   })

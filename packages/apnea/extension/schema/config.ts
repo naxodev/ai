@@ -124,6 +124,12 @@ function asObject(
   return Result.succeed(v as Record<string, unknown>)
 }
 
+export function hasProfileCommand(profile: Profile) {
+  return Boolean(
+    profile.cmd_interactive?.[0]?.trim() || profile.cmd_oneshot?.[0]?.trim(),
+  )
+}
+
 /** Decode + apply parseGlobal defaults into ApneaConfig. */
 export function decodeGlobalConfig(
   raw: unknown,
@@ -181,11 +187,7 @@ export function decodeGlobalConfig(
     const out: Profile = {}
     if (p.cmd_oneshot) out.cmd_oneshot = [...p.cmd_oneshot]
     if (p.cmd_interactive) out.cmd_interactive = [...p.cmd_interactive]
-    if (
-      mode === "runtime" &&
-      !out.cmd_oneshot?.[0]?.trim() &&
-      !out.cmd_interactive?.[0]?.trim()
-    ) {
+    if (mode === "runtime" && !hasProfileCommand(out)) {
       return configFail(
         `profile ${name} needs cmd_oneshot and/or cmd_interactive`,
       )
