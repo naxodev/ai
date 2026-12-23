@@ -341,28 +341,32 @@ function visualShape(
   range: { start: number; end: number },
   linewise: boolean,
 ): VisualShape {
-  const lastOffset = Math.max(range.start, range.end - 1)
-  const lastLineStart = lineBounds(editor.plainText, lastOffset).start
+  const text = editor.plainText
+  const selected = text.slice(range.start, range.end)
+  const lines = 1 + (selected.slice(0, -1).match(/\n/g)?.length ?? 0)
+  // Single-line edits only need the width. Computing the column would
+  // segment the whole line before the selection on every edit.
+  let endColumn = 0
+  if (lines > 1) {
+    const lastLineStart = lineBounds(text, range.end - 1).start
+    endColumn =
+      graphemeSegments(text.slice(lastLineStart, range.end)).length -
+      graphemeColumn(text, range.start)
+  }
   return {
-    graphemes: graphemeSegments(editor.plainText.slice(range.start, range.end))
-      .length,
-    lines: Math.max(
-      1,
-      rowAt(editor.plainText, Math.max(range.start, range.end - 1)) -
-        rowAt(editor.plainText, range.start) +
-        1,
-    ),
-    endColumn:
-      graphemeSegments(editor.plainText.slice(lastLineStart, range.end))
-        .length - graphemeColumn(editor.plainText, range.start),
+    graphemes: graphemeSegments(selected).length,
+    lines,
+    endColumn,
     linewise,
   }
 }
 
 function rangeForShape(editor: VimEditor, shape: VisualShape) {
   const targetRow =
-    rowAt(editor.plainText, editor.cursorOffset) + shape.lines - 1
-  if (targetRow >= editor.lineCount) return null
+    shape.lines > 1
+      ? rowAt(editor.plainText, editor.cursorOffset) + shape.lines - 1
+      : 0
+  if (shape.lines > 1 && targetRow >= editor.lineCount) return null
   if (shape.linewise)
     return lineRange(editor.plainText, editor.cursorOffset, shape.lines)
   if (shape.lines > 1) {
@@ -376,12 +380,21 @@ function rangeForShape(editor: VimEditor, shape: VisualShape) {
       end: advanceGraphemes(editor.plainText, targetStart, column, targetEnd),
     }
   }
-  const end = advanceGraphemes(
-    editor.plainText,
-    editor.cursorOffset,
-    shape.graphemes,
-  )
-  return end > editor.cursorOffset ? { start: editor.cursorOffset, end } : null
+  const text = editor.plainText
+  const start = editor.cursorOffset
+  const { end } = lineBounds(text, start)
+  let remaining = shape.graphemes
+  let last = start
+  for (const segment of graphemes.segment(text.slice(start, end))) {
+    last = start + segment.index
+    if (--remaining === 0) return { start, end: last + segment.segment.length }
+  }
+  // Neovim permits the selection to end on the line break. If the original
+  // width would consume the next line, it moves to the last character only.
+  if (remaining === 1 && (start < end || end < text.length))
+    return { start, end: Math.min(text.length, end + 1) }
+  editor.cursorOffset = last
+  return null
 }
 
 function leaveVisual(effects: ActionEffects, insert = false) {

@@ -368,6 +368,20 @@ describe("Neovim parity", () => {
         register: { text: "XY", type: "characterwise" },
         keys: ["v", "l", "P", "l", "."],
       },
+      ...["p", "P", "d", "x", "~", "rX", "cX#"].map((operator) => ({
+        name: `visual ${operator} repeat past the line break keeps the following text and register`,
+        text: "a😀cde\nNEXT",
+        cursor: 0,
+        register: { text: "XY", type: "characterwise" as const },
+        keys: [...`vlll${operator}$.`].map((k) => (k === "#" ? "escape" : k)),
+      })),
+      ...["ab", "abc", "abcd", "abcde", "a\u0301b", "a😀b"].map((target) => ({
+        name: `visual repeat treats the line break as the final selectable position on ${target}`,
+        text: `abcdefg\n${target}\nNEXT`,
+        cursor: 0,
+        register: { text: "XY", type: "characterwise" as const },
+        keys: [..."vlllPj0."],
+      })),
       {
         name: "multiline visual dot preserves relative columns",
         text: "abcdefgh\nijk\nlmnopqrst\nuvw\nXYZ",
