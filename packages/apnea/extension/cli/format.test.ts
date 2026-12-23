@@ -86,3 +86,13 @@ test("dispatch guidance can be pasted directly into a shell", () => {
   })
   expect(result.split("\n")[1]).toBe("next: apnea dispatch phase_package")
 })
+
+test("following the final-phase CLI suggestion finishes instead of starting a phantom phase", () => {
+  const output = renderHuman({
+    ok: true,
+    message: "approved",
+    legal_next: ["workflow_commit_phase"],
+    data: { next_args: { no_remaining_phases: true } },
+  })
+  expect(output).toContain("next: apnea commit --done")
+})

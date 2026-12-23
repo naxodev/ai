@@ -33,8 +33,16 @@ export function renderHuman(r: ToolResult): string {
   const mapped = (r.legal_next ?? [])
     .map((tool) => {
       const command = asCommand(tool)
-      if (tool !== "dispatch_role") return command
       const args = r.data?.next_args
+      if (
+        tool === "workflow_commit_phase" &&
+        args &&
+        typeof args === "object" &&
+        "no_remaining_phases" in args &&
+        args.no_remaining_phases === true
+      )
+        return `${command} --done`
+      if (tool !== "dispatch_role") return command
       const kind =
         args && typeof args === "object" && "kind" in args
           ? DISPATCH_KINDS.find((k) => k === args.kind)

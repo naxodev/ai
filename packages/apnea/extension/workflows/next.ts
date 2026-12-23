@@ -12,7 +12,14 @@ export function guidedResult(
   const actions = guidance.next ? [guidance.next] : []
   return ok(
     message,
-    { ...data, ...guidance, legal_tools: [...actions, "workflow_status"] },
+    {
+      ...data,
+      ...guidance,
+      legal_tools:
+        state.step === "committing"
+          ? ["workflow_commit_phase", "workflow_status"]
+          : [...actions, "workflow_status"],
+    },
     actions,
   )
 }

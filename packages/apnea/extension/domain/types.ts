@@ -183,6 +183,7 @@ export interface RunState {
 }
 
 export interface FrontMatter {
+  phase_count?: string
   status?: string
   verdict?: string
   nits?: string

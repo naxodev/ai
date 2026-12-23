@@ -159,7 +159,9 @@ describe("registerApneaCommands registry parity", () => {
     expect(vcs.recorder.completions[1]?.pending).toEqual(
       interrupted.pending_commit,
     )
-    expect(vcs.recorder.bookmarks).toEqual([{ root, slug: "demo" }])
+    expect(vcs.recorder.bookmarks).toEqual([
+      { root, slug: "demo", committedId: "jj commit fake-jj-transaction-id" },
+    ])
   })
 
   test("every verb dispatches exact parameters from valid command input", async () => {
@@ -349,4 +351,23 @@ test("resume follows the engine's package revision and never asks a model to res
   )
   await run(blocked, "resume")
   expect(messages).toHaveLength(1)
+})
+
+test("Pi resume preserves the engine's final-phase decision", async () => {
+  const messages: string[] = []
+  const resume = captureApneaHandler(
+    async () => ({
+      ok: true,
+      message: "resume",
+      data: {
+        next: "workflow_commit_phase",
+        next_args: { no_remaining_phases: true },
+      },
+    }),
+    (message) => messages.push(message),
+  )
+  await run(resume, "resume")
+  expect(messages[0]).toContain(
+    'workflow_commit_phase {"no_remaining_phases":true}',
+  )
 })

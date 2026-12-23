@@ -324,6 +324,8 @@ export const waitWorkflow = (
 
         const { next, rework } = completion
 
+        if (kind === "plan")
+          state.phase_count_hint = completion.frontmatter.phase_count ?? null
         if (kind === "phase_package") {
           state.current_phase_package = pendingArtifact
         }

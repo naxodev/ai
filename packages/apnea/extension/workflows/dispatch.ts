@@ -461,7 +461,7 @@ export const dispatchWorkflow = (
       case "plan":
         artifactAbs = planPath(root, state.run_id)
         extra =
-          "Produce a full plan for the goal. Include vertical phases with acceptance criteria and verify commands."
+          "Produce a full plan for the goal. Set phase_count in the plan header. Include vertical phases with acceptance criteria and verify commands."
         if (round > 1)
           extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id), root)}\`.`
         break

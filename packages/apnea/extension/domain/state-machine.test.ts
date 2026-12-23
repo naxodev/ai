@@ -66,6 +66,7 @@ describe("nextAfter", () => {
     required_rework: null,
     rounds: {},
     phase_index: 1,
+    phase_count_hint: null,
   }
   test("the review cap returns a human instruction without authorizing a tool", () => {
     expect(
@@ -89,9 +90,33 @@ describe("nextAfter", () => {
     })
   })
 
-  test("committing suggests only the commit tool", () => {
-    expect(nextAfter({ ...idle, step: "committing" })).toEqual({
+  test("a plan without a count asks which commit to run instead of inventing another phase", () => {
+    const choice = nextAfter({ ...idle, step: "committing" })
+    expect(choice.next).toBeUndefined()
+    expect(choice.human_next).toContain("apnea commit --done")
+  })
+  test("recovery follows the saved final-phase decision even if the plan count differed", () => {
+    const pending_commit = {
+      id: "transaction",
+      backend: "git" as const,
+      phase_index: 1,
+      message: "done",
+      no_remaining_phases: true,
+      verify_log: ".apnea/verify.log",
+      branch: "refs/heads/apnea/demo",
+      parent_commit: "a".repeat(40),
+      tree_id: "b".repeat(40),
+    }
+    expect(
+      nextAfter({
+        ...idle,
+        step: "committing",
+        phase_count_hint: 3,
+        pending_commit,
+      }),
+    ).toEqual({
       next: "workflow_commit_phase",
+      next_args: { no_remaining_phases: true },
     })
   })
 

@@ -20,6 +20,7 @@ const ReworkTargetSchema = Schema.Literals(["code", "phase_package"] as const)
  */
 export const FrontMatterResultSchema = Schema.Struct({
   status: Schema.String,
+  phase_count: Schema.optional(Schema.Number),
   verdict: Schema.optional(VerdictSchema),
   nits: Schema.optional(Schema.String),
   rework: Schema.optional(ReworkTargetSchema),
@@ -97,9 +98,24 @@ export function validateArtifactCompletion(
     )
   }
 
+  const count = kind === "plan" ? fm.phase_count : undefined
+  if (
+    count !== undefined &&
+    (!/^[1-9]\d*$/.test(count) ||
+      !Number.isSafeInteger(Number(count)) ||
+      fm.raw.match(/^phase_count:/gm)?.length !== 1)
+  )
+    return Result.fail(
+      new ArtifactInvalid({
+        artifact,
+        message:
+          "Write phase_count once as a positive whole number that matches the plan.",
+      }),
+    )
   const decoded = decodeFrontMatterResult(
     {
       status: fm.status,
+      ...(count !== undefined ? { phase_count: Number(count) } : {}),
       ...(requireVerdict ? { verdict: fm.verdict } : {}),
       nits: fm.nits,
       ...(kind === "code_review" && fm.rework ? { rework: fm.rework } : {}),

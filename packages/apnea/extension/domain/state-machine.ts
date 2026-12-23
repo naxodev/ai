@@ -28,7 +28,7 @@ export type ToolName = (typeof LEGAL_TOOLS)[Step][number]
 
 type NextAction = {
   next?: "dispatch_role" | "workflow_wait" | "workflow_commit_phase"
-  next_args?: { kind: DispatchKind }
+  next_args?: { kind: DispatchKind } | { no_remaining_phases: boolean }
   human_next?: string
 }
 
@@ -40,18 +40,36 @@ export function nextAfter(
     | "pending_commit"
     | "pending_artifact"
     | "phase_index"
+    | "phase_count_hint"
     | "rounds"
     | "required_rework"
     | "review_resets"
   >,
   cap?: number | null,
 ): NextAction {
-  if (state.pending_commit) return { next: "workflow_commit_phase" }
+  if (state.pending_commit)
+    return {
+      next: "workflow_commit_phase",
+      next_args: {
+        no_remaining_phases: state.pending_commit.no_remaining_phases,
+      },
+    }
   if (state.step === "done") return { human_next: "apnea finish" }
   if (cap === null)
     return { human_next: "Repair the Apnea configuration, then resume." }
   if (state.pending_artifact) return { next: "workflow_wait" }
-  if (state.step === "committing") return { next: "workflow_commit_phase" }
+  if (state.step === "committing") {
+    const count = state.phase_count_hint
+    if (count === null || count < state.phase_index)
+      return {
+        human_next:
+          "Check the approved plan. Run apnea commit --done for the last phase or apnea commit if more remain.",
+      }
+    return {
+      next: "workflow_commit_phase",
+      next_args: { no_remaining_phases: count === state.phase_index },
+    }
+  }
   const kind = state.required_rework ?? allowedKinds(state.step)[0]
   if (!kind) return {}
   if (kind !== "pr_description" && cap !== undefined) {

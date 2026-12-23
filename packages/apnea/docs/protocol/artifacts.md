@@ -51,6 +51,8 @@ Required on every role-produced artifact:
 | -------- | ----------------------- |
 | `status` | `done` (v1; no partial) |
 
+Plans can include `phase_count`, a positive integer. Apnea uses the latest accepted plan to recommend `apnea commit --done` for the last phase. With no count, it asks which commit to run. Resuming a prepared commit always reuses its saved decision.
+
 Review artifacts also require:
 
 | Field     | Values                           |

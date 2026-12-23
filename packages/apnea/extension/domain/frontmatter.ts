@@ -45,6 +45,7 @@ export function parseFrontMatter(text: string): FrontMatter | null {
 
   return {
     status: fields.status,
+    phase_count: fields.phase_count,
     verdict: fields.verdict,
     nits: fields.nits,
     rework: fields.rework,

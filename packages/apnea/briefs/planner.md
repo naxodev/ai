@@ -21,11 +21,12 @@ Include:
 - per phase: intent, files likely touched, acceptance checks, **verify commands**, dependencies, non-goals
 - definition of done for the whole run
 
-Front-matter:
+Set `phase_count` to the number of phases in this plan. Update the count when revising the plan. For a two-phase plan, use this header.
 
 ```yaml
 ---
 status: done
+phase_count: 2
 ---
 ```
 

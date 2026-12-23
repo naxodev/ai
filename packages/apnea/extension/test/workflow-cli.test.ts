@@ -177,7 +177,23 @@ test("coding cannot begin with ambiguous checks and the reviewer sees every sele
   const f = fixture()
   f.identify()
   await f.ok("start", "Verify two checks")
-  await f.complete("plan", done + "Test both checks")
+  const plan = await f.dispatch("plan")
+  for (const count of [
+    "-1",
+    "0",
+    "1.5",
+    "2 phases",
+    "9007199254740992",
+    "1\nphase_count: 2",
+  ]) {
+    f.write(plan, "---\nstatus: done\nphase_count: " + count + "\n---\nPlan.")
+    expect(await f.call("wait")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("phase_count"),
+    })
+  }
+  f.write(plan, done + "Test both checks")
+  await f.ok("wait")
   await f.complete("plan_review", approved)
   const file = await f.dispatch("phase_package")
   const checks = "~~~sh\nfalse\n~~~\n\n~~~bash\ntest -f greeting.txt\n~~~\n"
@@ -292,7 +308,10 @@ test("one recommendation drives two phases through both rework paths and a resta
     }
     action = await f.ok("wait")
   }
-  await step("plan", done + "Deliver two phases.")
+  await step(
+    "plan",
+    "---\nstatus: done\nphase_count: 2\n---\nDeliver two phases.",
+  )
   await step("plan_review", approved)
   for (const phase of [1, 2]) {
     await step("phase_package", pkg())
@@ -309,7 +328,13 @@ test("one recommendation drives two phases through both rework paths and a resta
     await step("code", done + "Fixed it.")
     await step("code_review", approved)
     expect(action.legal_next).toEqual(["workflow_commit_phase"])
-    action = await f.ok("commit", ...(phase === 2 ? ["--done"] : []))
+    const args = action.data?.next_args as { no_remaining_phases: boolean }
+    expect(args).toEqual({ no_remaining_phases: phase === 2 })
+    expect(f.fresh("resume").data?.next_args).toEqual(args)
+    action = await f.ok(
+      "commit",
+      ...(args.no_remaining_phases ? ["--done"] : []),
+    )
   }
   await step("pr_description", done + "Delivered both phases.")
   expect(action.legal_next).toBeUndefined()

@@ -19,8 +19,8 @@ You schedule an Apnea **Run**. You do not implement product code, edit app sourc
 7. Dispatch **reviewer** (code review) → wait.
 8. On `CHANGES_REQUIRED` with `rework: code` or no rework field, dispatch coder, then reviewer. Persisted state advances the round.
 9. On `CHANGES_REQUIRED` with `rework: phase_package`, dispatch planner for the revised phase package, then coder and reviewer. The package dispatch advances the review round automatically.
-10. On `APPROVED`, commit phase (run verify commands first).
-11. Repeat from phase packaging until planner reports no remaining phases.
+10. On `APPROVED`, use the exact commit arguments in `data.next_args`. Apnea runs the verification commands. The last phase uses `no_remaining_phases: true` (`apnea commit --done`).
+11. Follow `data.next` for the next phase. Stop for `data.human_next` if a legacy plan lacks a phase count.
 12. Dispatch planner for `pr-description.md`.
 
 ## Rules
