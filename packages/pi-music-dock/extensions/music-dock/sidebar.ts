@@ -281,7 +281,8 @@ export function createMusicSidebar(
 	const update = (patch: Partial<MusicSidebarState>) => {
 		if (disposed) return;
 		const next = { ...state, ...patch };
-		const artworkChanged = patch.artwork !== undefined;
+		const artworkChanged =
+			patch.artwork !== undefined && patch.artwork !== state.artwork;
 		const playerChanged = patch.player !== undefined;
 		const engineChanged = patch.engine !== undefined;
 		const focusChanged = patch.focused !== undefined;
