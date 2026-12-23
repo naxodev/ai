@@ -6,6 +6,8 @@ import { AlbumArtwork } from "../artwork.tsx"
 
 test("remounting the same native artwork preserves its image and placement", async () => {
   const writes: string[] = []
+  const deleted = Promise.withResolvers<void>()
+  let unmounted = false
   let remount = () => {}
   let unmount = () => {}
   const artwork = {
@@ -25,6 +27,7 @@ test("remounting the same native artwork preserves its image and placement", asy
           if (property === "writeOut")
             return (data: string) => {
               writes.push(data)
+              if (unmounted && data.includes("a=d,d=I")) deleted.resolve()
               return true
             }
           const value = Reflect.get(target, property)
@@ -56,8 +59,10 @@ test("remounting the same native artwork preserves its image and placement", asy
     await Bun.sleep(50)
     expect(writes.some((write) => write.includes("a=T"))).toBeFalse()
     expect(writes.some((write) => write.includes("a=d,d=I"))).toBeFalse()
+    unmounted = true
     unmount()
-    await app.waitFor(() => writes.some((write) => write.includes("a=d,d=I")))
+    // Unmount cleanup runs on a timer even when the renderer is idle.
+    await deleted.promise
     expect(writes.filter((write) => write.includes("a=d,d=I"))).toHaveLength(1)
   } finally {
     app.renderer.destroy()

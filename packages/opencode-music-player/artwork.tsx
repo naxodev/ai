@@ -25,6 +25,7 @@ import {
   kittyImageId,
   kittyPlace,
   writeGraphics,
+  prepareGraphics,
 } from "./kitty-graphics.ts"
 import {
   createTmuxOffsetCache,
@@ -122,6 +123,7 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     pngDimensions(props.artwork.png_base64),
   )
 
+  let blockedDisplay: { key: string; send: () => boolean } | undefined
   const applyAction = (action: NativeArtworkPlacementAction): boolean => {
     const renderer = props.context.renderer
     switch (action.type) {
@@ -130,15 +132,28 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
       case "delete-placement":
         return writeGraphics(renderer, kittyDeletePlacement(action.imageId))
       case "transmit-and-display": {
-        const commands = kittyDisplayPng(
-          props.artwork.png_base64,
+        const key = JSON.stringify([
+          props.artwork.id,
           action.imageId,
           action.x,
           action.y,
           action.width,
           action.height,
-        )
-        return writeGraphics(renderer, commands)
+        ])
+        if (blockedDisplay?.key !== key) {
+          const commands = kittyDisplayPng(
+            props.artwork.png_base64,
+            action.imageId,
+            action.x,
+            action.y,
+            action.width,
+            action.height,
+          )
+          blockedDisplay = { key, send: prepareGraphics(renderer, commands) }
+        }
+        if (!blockedDisplay.send()) return false
+        blockedDisplay = undefined
+        return true
       }
       case "place":
         return writeGraphics(
@@ -345,15 +360,24 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     disposed = true
     renderer.off("frame", scheduleNativeImage)
     renderer.off("resize", invalidateForResize)
-    // A replacement mount claims ownership before the next task runs.
-    setTimeout(() => {
+    blockedDisplay = undefined
+    // No more frame callbacks arrive after unmount. A full native queue can
+    // reject the delete, so keep ownership until it is accepted or superseded.
+    const remove = (delay: number) =>
       cleanupNativeArtwork(ownership, () => {
-        if (!renderer.isDestroyed)
-          writeGraphics(renderer, kittyDelete(nativeArtworkImageId))
+        if (renderer.isDestroyed) return
+        if (
+          runtime.state.transmitted !== 0 &&
+          !writeGraphics(renderer, kittyDelete(nativeArtworkImageId))
+        ) {
+          if (delay <= 256) setTimeout(() => remove(delay * 2), delay)
+          return
+        }
         runtime.state = { transmitted: 0, placement: null }
         runtime.identity = ""
       })
-    }, 0)
+    // A replacement mount can claim ownership before the first attempt.
+    setTimeout(() => remove(8), 0)
   })
 
   return (

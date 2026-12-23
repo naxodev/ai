@@ -85,23 +85,37 @@ export function writeGraphics(
   renderer: CliRenderer,
   data: string | readonly string[],
 ): boolean {
+  return prepareGraphics(renderer, data)()
+}
+
+/** Retain the serialized bytes only while a renderer is rejecting the transaction. */
+export function prepareGraphics(
+  renderer: CliRenderer,
+  data: string | readonly string[],
+): () => boolean {
   // SAFETY: OpenTUI exposes different private queues across host versions.
   const target = renderer as unknown as SerializedRendererWriter
   const commands = typeof data === "string" ? [data] : data
   const output = (value: string) =>
     process.env.TMUX && !process.env.HERDR_ENV ? tmuxPassthrough(value) : value
 
-  try {
-    const transaction = commands.map(output).join("")
-    if (typeof target.writeOut === "function") {
-      // The legacy stream can signal backpressure after accepting the bytes.
-      target.writeOut(transaction)
-      return true
+  const transaction = commands.map(output).join("")
+  let bytes: Buffer | undefined
+  return () => {
+    try {
+      if (typeof target.writeOut === "function") {
+        // The legacy stream can signal backpressure after accepting the bytes.
+        target.writeOut(transaction)
+        return true
+      }
+      // OpenCode 2.6.7 rejects a full queue before accepting any bytes.
+      // Leave the fallback visible and retry on the next frame.
+      return (
+        target.nativeSession?.write?.((bytes ??= Buffer.from(transaction))) ===
+        true
+      )
+    } catch {
+      return false
     }
-    // OpenCode 2.6.7 rejects a full queue before accepting any bytes.
-    // Leave the fallback visible and retry on the next frame.
-    return target.nativeSession?.write?.(Buffer.from(transaction)) === true
-  } catch {
-    return false
   }
 }
