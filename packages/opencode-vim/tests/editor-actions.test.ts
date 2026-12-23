@@ -1596,6 +1596,45 @@ describe("Markdown fences in prompts", () => {
     )
     expect(edit(buffer, "md", ["d", "a", "f"]).text).toBe("Intro")
   })
+  for (const buffer of [
+    "```ts\n```",
+    "~~~\n\n~~~",
+    "~~~\r\n~~~",
+    "~~~\nunfinished",
+    "plain text",
+  ]) {
+    test(`a missing inner selection cannot delete a marker or a prior selection in ${JSON.stringify(buffer)}`, () => {
+      for (const operator of ["d", "c", "y"]) {
+        const result = edit(buffer, buffer, ["v", "i", "f", operator])
+        expect(result.text).toBe(buffer)
+        expect(result.register.text).toBe("")
+      }
+      expect(edit(buffer, buffer, ["v", "i", "f"])).toMatchObject({
+        mode: "normal",
+        pending: false,
+        text: buffer,
+      })
+    })
+  }
+  test("CRLF markers and separators survive inner, whole-block and empty changes", () => {
+    const block = "~~~log\r\nbody\r\n~~~"
+    const doc = "start\r\n" + block + "\r\nend"
+    expect(edit(doc, "body", ["y", "i", "f"]).register.text).toBe("body")
+    expect(edit(doc, "body", ["v", "i", "f", "d"]).text).toBe(
+      doc.replace("body", ""),
+    )
+    expect(edit(doc, "body", ["c", "i", "f", "X", "escape"]).text).toBe(
+      doc.replace("body", "X"),
+    )
+    expect(edit(doc, "body", ["d", "a", "f"]).text).toBe("start\r\nend")
+    expect(edit("start\r\n" + block, "body", ["d", "a", "f"]).text).toBe(
+      "start",
+    )
+    for (const empty of ["~~~\r\n~~~", "~~~\r\n\r\n~~~"])
+      expect(edit(empty, "~~~", ["c", "i", "f", "X", "escape"]).text).toBe(
+        "~~~\r\nX\r\n~~~",
+      )
+  })
   test("a change into an empty block leaves the closing marker on a separate line", () => {
     expect(edit("```ts\n```", "ts", ["c", "i", "f", "X", "escape"]).text).toBe(
       "```ts\nX\n```",

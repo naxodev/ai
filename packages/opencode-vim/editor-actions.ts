@@ -832,7 +832,7 @@ function fenceRange(
   while (start < text.length) {
     const newline = text.indexOf("\n", start)
     const end = newline < 0 ? text.length : newline
-    const line = text.slice(start, end)
+    const line = text.slice(start, text[end - 1] === "\r" ? end - 1 : end)
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     const run = marker?.[1]
     const info = marker?.[2] ?? ""
@@ -853,7 +853,13 @@ function fenceRange(
               linewise: true,
             }
           // Preserve the newline that separates the body from the closing marker.
-          return { start: open.body, end: Math.max(open.body, start - 1) }
+          return {
+            start: open.body,
+            end: Math.max(
+              open.body,
+              start - (text[start - 2] === "\r" ? 2 : 1),
+            ),
+          }
         }
         open = undefined
       }
@@ -1047,7 +1053,7 @@ function applyLineRange(
   if (operator === "change") {
     const end =
       selected.endsWith("\n") && missingLineTerminators === 0
-        ? range.end - 1
+        ? range.end - (selected.endsWith("\r\n") ? 2 : 1)
         : range.end
     replaceRange(editor, range.start, end, "", range.start)
     return
@@ -1058,7 +1064,7 @@ function applyLineRange(
     start > 0 &&
     !selected.endsWith("\n")
   )
-    start--
+    start -= editor.plainText.slice(start - 2, start) === "\r\n" ? 2 : 1
   replaceRange(editor, start, range.end, "", start)
   editor.cursorOffset = firstNonblank(editor.plainText, editor.cursorOffset)
 }
@@ -1610,14 +1616,27 @@ export function runActions(
         action.around,
         action.count,
       )
+      if (
+        action.object === "fence" &&
+        !action.operator &&
+        (!range || range.start === range.end)
+      ) {
+        editor.clearSelection()
+        leaveVisual(effects)
+        continue
+      }
       if (range && action.operator) {
         if (
           action.object === "fence" &&
           action.operator === "change" &&
           range.start === range.end &&
-          editor.plainText[range.start] !== "\n"
-        )
-          replaceRange(editor, range.start, range.end, "\n", range.start)
+          editor.plainText[range.start] !== "\n" &&
+          !editor.plainText.startsWith("\r\n", range.start)
+        ) {
+          const newline =
+            editor.plainText[range.start - 2] === "\r" ? "\r\n" : "\n"
+          replaceRange(editor, range.start, range.end, newline, range.start)
+        }
         const applied = range.linewise
           ? (applyLineRange(
               editor,
@@ -1649,7 +1668,6 @@ export function runActions(
             }
         }
       } else if (range) {
-        if (action.object === "fence" && range.start === range.end) continue
         const end = retreatGraphemes(
           editor.plainText,
           range.end,

@@ -130,7 +130,7 @@ Windows provider remains named `clip` in configuration. On Linux it prefers
 
 ### Editing code in a prompt
 
-Place the cursor on a fenced block or its markers. Use `cif` to replace the body while keeping the language and fences. Use `daf` to remove the whole block or `vif` to select the contents. Backticks and tildes work with up to three leading spaces. The closing run must use the same marker and be at least as long. The commands leave unmatched blocks and text outside fences alone. They act on one block at a time.
+Place the cursor on a fenced block or its markers. Use `cif` to replace the body while keeping the language and fences. Use `daf` to remove the whole block or `vif` to select the contents. Backticks and tildes work with up to three leading spaces. The closing run must use the same marker and be at least as long. The commands leave unmatched blocks and text outside fences alone. They act on one block at a time. `cif` can insert text into an empty block. If `vif` finds no body, it clears the selection and returns to normal mode.
 
 ## Limitations
 
