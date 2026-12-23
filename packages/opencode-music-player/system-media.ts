@@ -551,6 +551,14 @@ export function createSessionSystemMedia(
     return next
   }
 
+  // An installed client must receive every transport in click order. A seek
+  // captures its revision synchronously, so earlier controls must do so too.
+  const transport = async (
+    action: "play" | "pause" | "toggle" | "next" | "previous",
+  ) => {
+    const active = !disposed && client ? client : await activeClient()
+    await active[action]()
+  }
   return {
     async player() {
       await activeClient()
@@ -569,21 +577,11 @@ export function createSessionSystemMedia(
       artworkCache.delete(requestedKey)
       emit({ type: "snapshot", state: project(latest)! })
     },
-    async play() {
-      await (await activeClient()).play()
-    },
-    async toggle() {
-      await (await activeClient()).toggle()
-    },
-    async pause() {
-      await (await activeClient()).pause()
-    },
-    async next() {
-      await (await activeClient()).next()
-    },
-    async previous() {
-      await (await activeClient()).previous()
-    },
+    play: () => transport("play"),
+    toggle: () => transport("toggle"),
+    pause: () => transport("pause"),
+    next: () => transport("next"),
+    previous: () => transport("previous"),
     async seek(positionMs) {
       // Bind the seek to the current client revision before any async handoff.
       // A retained view while reconnecting cannot authorize a new seek.
