@@ -61,9 +61,14 @@ test("a host with only a native session keeps text visible until it accepts the 
   const writes: string[] = []
   let ready = false
   const rejected: Uint8Array[] = []
+  let refresh: (png: string) => void = () => {}
+  const otherPng =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
   const app = await testRender(
     () => {
       const renderer = useRenderer()
+      const [cover, setCover] = createSignal(artwork)
+      refresh = (png) => setCover({ ...artwork, png_base64: png })
       const nativeSession = {
         write(bytes: Uint8Array) {
           const command = new TextDecoder().decode(bytes)
@@ -85,7 +90,7 @@ test("a host with only a native session keeps text visible until it accepts the 
       return (
         <AlbumArtwork
           context={{ renderer: contextRenderer } as Plugin.Context}
-          artwork={artwork}
+          artwork={cover()}
         />
       )
     },
@@ -101,12 +106,19 @@ test("a host with only a native session keeps text visible until it accepts the 
     // A blocked renderer may reject a 512 KiB PNG on every waveform frame.
     expect(new Set(rejected).size).toBe(1)
     writes.length = 0
+    refresh(otherPng)
     ready = true
     await app.renderOnce()
     await app.waitForFrame((frame) => !frame.includes("▀"))
     const command = writes.find((value) => value.includes("a=T,"))
     expect(command).toContain(",r=12,")
-    expect(command).toContain(artwork.png_base64)
+    expect(command).toContain(otherPng)
+    writes.length = 0
+    refresh(artwork.png_base64)
+    await app.renderOnce()
+    expect(writes.find((value) => value.includes("a=T,"))).toContain(
+      artwork.png_base64,
+    )
   } finally {
     app.renderer.destroy()
   }
@@ -140,6 +152,7 @@ for (const replacement of [false, true])
                 if (replacement) queueMicrotask(() => visible(true))
                 return false
               }
+              if (deletes < 8) return false
               accepted++
               acceptedDelete.resolve()
             }
@@ -175,7 +188,7 @@ for (const replacement of [false, true])
       if (replacement) await Bun.sleep(100)
       else await acceptedDelete.promise
       expect(accepted).toBe(replacement ? 0 : 1)
-      expect(deletes).toBe(replacement ? 1 : 2)
+      expect(deletes).toBe(replacement ? 1 : 8)
     } finally {
       app.renderer.destroy()
     }

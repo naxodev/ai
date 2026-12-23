@@ -40,6 +40,8 @@ type NativeArtworkRuntime = {
   latestOwner: number
   state: NativeArtworkState
   identity: string
+  png: string
+  cleanup?: ReturnType<typeof setTimeout>
 }
 const defaultOwnershipScope = { latestOwner: 0 }
 const nativeArtworkRuntimes = new WeakMap<CliRenderer, NativeArtworkRuntime>()
@@ -51,6 +53,7 @@ function nativeArtworkRuntime(renderer: CliRenderer): NativeArtworkRuntime {
     latestOwner: 0,
     state: { transmitted: 0, placement: null },
     identity: "",
+    png: "",
   }
   nativeArtworkRuntimes.set(renderer, created)
   return created
@@ -70,6 +73,36 @@ export function cleanupNativeArtwork(
   remove: () => void,
 ): void {
   if (ownership.isCurrent()) remove()
+}
+
+// Keep one retry per renderer. No frame callbacks arrive after an unmount,
+// and a busy native session can reject a delete for several seconds.
+function scheduleRemoval(
+  renderer: CliRenderer,
+  runtime: NativeArtworkRuntime,
+  ownership: NativeArtworkOwnership,
+) {
+  if (!ownership.isCurrent()) return
+  let delay = 8
+  const remove = () =>
+    cleanupNativeArtwork(ownership, () => {
+      delete runtime.cleanup
+      if (renderer.isDestroyed) return
+      if (
+        runtime.state.transmitted !== 0 &&
+        !writeGraphics(renderer, kittyDelete(nativeArtworkImageId))
+      ) {
+        runtime.cleanup = setTimeout(remove, delay)
+        runtime.cleanup.unref()
+        delay = Math.min(delay * 2, 500)
+        return
+      }
+      runtime.state = { transmitted: 0, placement: null }
+      runtime.identity = ""
+      runtime.png = ""
+    })
+  runtime.cleanup = setTimeout(remove, 0)
+  runtime.cleanup.unref()
 }
 
 export function imageIdForArtwork(_artworkId: string): number {
@@ -111,6 +144,10 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
   const renderer = props.context.renderer
   const runtime = nativeArtworkRuntime(renderer)
   const ownership = claimNativeArtworkOwnership(runtime)
+  if (runtime.cleanup) {
+    clearTimeout(runtime.cleanup)
+    delete runtime.cleanup
+  }
   let container: BoxRenderable | undefined
   let paintPending = false
   let disposed = false
@@ -298,7 +335,11 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     if (awaitingResizeGeometry && geometry === null && kittySupported) return
     awaitingResizeGeometry = false
 
-    if (runtime.identity !== props.artwork.id) {
+    if (
+      runtime.identity !== props.artwork.id ||
+      runtime.png !== props.artwork.png_base64
+    ) {
+      blockedDisplay = undefined
       // Delete the previous placement before committing a new cover identity.
       if (!clearPlacement()) return
       if (
@@ -309,6 +350,7 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
       )
         return
       runtime.identity = props.artwork.id
+      runtime.png = props.artwork.png_base64
       runtime.state = { transmitted: 0, placement: null }
     }
 
@@ -361,23 +403,7 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     renderer.off("frame", scheduleNativeImage)
     renderer.off("resize", invalidateForResize)
     blockedDisplay = undefined
-    // No more frame callbacks arrive after unmount. A full native queue can
-    // reject the delete, so keep ownership until it is accepted or superseded.
-    const remove = (delay: number) =>
-      cleanupNativeArtwork(ownership, () => {
-        if (renderer.isDestroyed) return
-        if (
-          runtime.state.transmitted !== 0 &&
-          !writeGraphics(renderer, kittyDelete(nativeArtworkImageId))
-        ) {
-          if (delay <= 256) setTimeout(() => remove(delay * 2), delay)
-          return
-        }
-        runtime.state = { transmitted: 0, placement: null }
-        runtime.identity = ""
-      })
-    // A replacement mount can claim ownership before the first attempt.
-    setTimeout(() => remove(8), 0)
+    scheduleRemoval(renderer, runtime, ownership)
   })
 
   return (
