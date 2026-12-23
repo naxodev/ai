@@ -549,6 +549,42 @@ test("commands are globally FIFO and toggle resolves when dequeued", async () =>
   )
 })
 
+test("a coalesced stop and replay invalidates the old revision while progress alone preserves it", async () => {
+  const provider = await fixture()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const coordinator = yield* MusicSessionCoordinator
+        yield* awaitSubscription(provider)
+        yield* initialSample(provider)
+        const updates = yield* subscribeStates(coordinator)
+        const observe = (playing: boolean, progress_ms: number) =>
+          snapshot(provider, {
+            ...emptyPlayer(),
+            track: playing ? track("replay") : null,
+            progress_ms,
+          }).pipe(Effect.andThen(Queue.take(updates)))
+        yield* observe(true, 1000)
+        const first = yield* coordinator.current()
+        yield* observe(false, 0)
+        yield* observe(true, 1000)
+        const replay = yield* coordinator.current()
+        yield* observe(true, 1200)
+        expect(
+          yield* Effect.result(
+            coordinator.submit("seek", 8000, first.revision),
+          ),
+        ).toMatchObject({ _tag: "Failure", failure: { code: "INVALID_SEEK" } })
+        expect(yield* Ref.get(provider.calls)).toHaveLength(0)
+        yield* coordinator.submit("seek", 3000, replay.revision)
+        expect(yield* Ref.get(provider.calls)).toEqual([
+          { action: "seek", positionMs: 3000 },
+        ])
+      }).pipe(Effect.provide(graph(provider))),
+    ),
+  )
+})
+
 test("idle playback refuses seeks without calling the provider or projecting progress", async () => {
   const provider = await fixture()
   await Effect.runPromise(
