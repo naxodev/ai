@@ -3,7 +3,7 @@ import { Effect, Result } from "effect"
 import { packageRoot } from "../domain/paths.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
 import { apneaBranchPattern, slugify } from "../domain/slug.ts"
-import { guidedResult } from "./next.ts"
+import { guidedResult, publicState } from "./next.ts"
 import { GateRefused, NoRunState, VcsError, type AppError } from "../errors.ts"
 import type { RunState } from "../domain/types.ts"
 import type { ToolResult } from "../result.ts"
@@ -59,7 +59,7 @@ export const startWorkflow = (
         existing,
         "resume: re-resolve panes by label; do not auto-dispatch",
         {
-          state: existing,
+          state: publicState(existing),
           pending_status: pendingStatus,
           hint:
             pendingStatus === "artifact_exists"

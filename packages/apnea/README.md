@@ -129,7 +129,7 @@ See [`docs/protocol/config.md`](docs/protocol/config.md) for the budget-floor ar
 
 ### Completed runs
 
-After the planner writes the PR description and `wait` reaches `done`, run `apnea finish` to preview worker ownership. Use the confirmation token only after checking the workers. The same pane and termination rules as `abandon` apply. Each operation has its own token.
+After the planner writes the PR description and `wait` reaches `done`, run `apnea finish` to preview worker ownership. Use the confirmation token only after checking the workers. The same pane and termination rules as `abandon` apply. Each operation has its own token. Finish checks the PR description and every recorded verification log. If the state or evidence changes, run the preview again.
 
 ```sh
 apnea finish
@@ -138,7 +138,7 @@ apnea finish --confirm=<token> --stopped-work
 apnea history --json
 ```
 
-The read-only history shows the latest 20 completed runs, newest first. It lists the PR description path, each phase’s commit or Jujutsu change ID and the verification log. Phase evidence is available for commits recorded since this upgrade. Older archives stay in `.apnea/`. Unreadable entries are counted separately. Abandoned runs remain separate.
+The read-only history shows the latest 20 completed runs, newest first. It lists the PR description path, each phase’s final commit ID and the verification log. It flags missing or unreadable evidence. Phase evidence is available for commits recorded since this upgrade. Older archives stay in `.apnea/`. Unreadable entries are counted separately. Abandoned runs remain separate.
 
 ### Abandon confirmation
 

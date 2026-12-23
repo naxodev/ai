@@ -39,7 +39,7 @@ state. State and artifacts must be regular UTF-8 files no larger than 1 MiB.
 
 ## Completed runs
 
-A confirmed `finish` archives the exact final state at `.apnea/state.json.completed.<time-ms>.<uuid>` with an adjacent audit file. The state records each completed phase’s commit ID and verification log path in the same write that advances the phase. The tasks, PR description and logs remain in their run directory.
+A confirmed `finish` archives the exact final state at `.apnea/state.json.completed.<time-ms>.<uuid>` with an adjacent audit file. The state records each completed phase’s commit ID and verification log path in the same write that advances the phase. The tasks, PR description and logs remain in their run directory. Finish binds the confirmation token to the state, PR description and recorded logs. Restore missing evidence before confirming. History checks the description and file metadata without reading log contents.
 
 ## Front-matter schema
 
@@ -95,7 +95,7 @@ On crash redelivery, `dispatch_role` requires `redeliver=true`, matching pending
 
 Version-1 state lacks this mode. A recorded pending pane safely migrates to `interactive`; a null pane cannot distinguish manual work from an accepted interactive prompt whose final save failed. It migrates to null and redelivery fails closed instead of guessing.
 
-Before checking pane liveness or renaming the artifact, redelivery reads the pending path and applies the complete `workflow_wait` acceptance boundary: completeness, rework legality, frontmatter schema decoding, and state transition. An accepted artifact refuses redelivery with an explicit `workflow_wait` next step and remains unchanged. Review `status: done` without a valid verdict is incomplete. Illegal or unknown rework metadata is malformed. Both proceed to normal redelivery validation.
+Before checking pane liveness or renaming the artifact, redelivery reads the pending path and applies the complete `workflow_wait` acceptance boundary: completeness, rework legality, frontmatter schema decoding, and state transition. An accepted artifact refuses redelivery with an explicit `workflow_wait` next step and remains unchanged. A missing review verdict leaves the artifact incomplete. An invalid verdict or illegal rework field reports a repairable error. Both cases allow normal redelivery checks.
 
 ## Persisted rework ownership
 

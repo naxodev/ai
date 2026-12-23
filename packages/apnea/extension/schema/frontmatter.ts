@@ -84,6 +84,16 @@ export function validateArtifactCompletion(
     )
   }
   if (!isCompleteArtifact(fm, { requireVerdict })) return Result.succeed(null)
+  if (
+    kind === "pr_description" &&
+    (fm.verdict !== undefined || fm.nits !== undefined)
+  )
+    return Result.fail(
+      new ArtifactInvalid({
+        artifact,
+        message: "Omit review fields from a PR description.",
+      }),
+    )
 
   if (
     fm.rework !== undefined &&

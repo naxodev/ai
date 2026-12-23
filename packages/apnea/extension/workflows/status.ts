@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect"
-import { guidedResult } from "./next.ts"
+import { guidedResult, publicState } from "./next.ts"
 import type { AppError } from "../errors.ts"
 import { ok, type ToolResult } from "../result.ts"
 import { Config } from "../services/config.ts"
@@ -36,7 +36,7 @@ export const statusWorkflow = (
       state,
       `step=${state.step} phase=${state.phase_index}`,
       {
-        state,
+        state: publicState(state),
         config: cfgSummary,
         dirty: vcs ? yield* vcsSvc.isDirty(root, vcs) : null,
       },

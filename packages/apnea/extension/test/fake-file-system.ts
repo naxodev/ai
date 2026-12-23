@@ -54,6 +54,10 @@ export function makeFakeFileSystem(
   }
 
   const service: FileSystemService = {
+    projectFileSize: (_root, path) =>
+      files.has(path)
+        ? Effect.succeed(Buffer.byteLength(files.get(path)!))
+        : Effect.fail(new ConfigError({ message: "missing file", path })),
     fingerprintProjectFile: (_root, path) =>
       boundedRead(path, 64 * 1024 * 1024).pipe(
         Effect.map((value) => createHash("sha256").update(value).digest("hex")),

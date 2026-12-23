@@ -1,8 +1,7 @@
-import { parseFrontMatter } from "../domain/frontmatter.ts"
-import { validateArtifactCompletion } from "../schema/frontmatter.ts"
+import { inspectEvidence } from "./history.ts"
 import { createHash, randomUUID } from "node:crypto"
 import { Effect, Result } from "effect"
-import { statePath, prDescriptionPath } from "../domain/paths.ts"
+import { statePath } from "../domain/paths.ts"
 import { GateRefused, NoRunState } from "../errors.ts"
 import { ok } from "../result.ts"
 import { FileSystem } from "../services/file-system.ts"
@@ -29,13 +28,12 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
     return yield* new NoRunState({})
   const fingerprint = yield* fs.fingerprintProjectFile(root, source)
   const finish = operation === "finish"
-  const token = createHash("sha256")
+  const confirmation = createHash("sha256")
     .update(operation)
     .update("\0")
     .update(root)
     .update("\0")
     .update(fingerprint)
-    .digest("hex")
   const loaded = yield* Effect.result(store.require(root))
   if (Result.isFailure(loaded) && loaded.failure._tag !== "StateCorrupt")
     return yield* loaded.failure
@@ -55,21 +53,17 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
         message:
           "Finish requires a done run with no pending work. Resume the run first.",
       })
-    const description = prDescriptionPath(root, state.run_id)
-    const text = (yield* fs.projectPathExists(root, description))
-      ? yield* fs.readProjectFile(root, description)
-      : ""
-    const accepted = validateArtifactCompletion(
-      "pr_description",
-      parseFrontMatter(text),
-      description,
-    )
-    if (Result.isFailure(accepted) || !accepted.success)
+    const evidence = yield* inspectEvidence(state, root, "finish")
+    if (evidence.unavailable.length)
       return yield* new GateRefused({
         gate: "finish",
-        message: "Restore the completed PR description before finishing.",
+        message:
+          "Restore missing or invalid completion evidence before finishing. " +
+          evidence.unavailable.join(", "),
       })
+    confirmation.update(JSON.stringify(evidence.fingerprints))
   }
+  const token = confirmation.digest("hex")
   const preview = {
     confirmation: token,
     run_id: state?.run_id ?? null,
@@ -80,8 +74,9 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
     pending_delivery: state?.pending_delivery ?? null,
     pending_commit: state?.pending_commit ?? null,
     last_error: state?.last_error ?? null,
-    acquired_panes:
-      state?.acquired_panes ?? Object.values(state?.role_panes ?? {}),
+    acquired_panes: (
+      state?.acquired_panes ?? Object.values(state?.role_panes ?? {})
+    ).map(({ pane_id, label }) => ({ pane_id, label })),
     termination:
       "unproven: done, idle, and missing panes do not establish worker exit",
     evidence: state?.run_id
@@ -97,7 +92,7 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
     new GateRefused({ gate: operation, message, details: preview })
   if (params.confirm !== token)
     return yield* refuse(
-      "State changed since preview. Preview again before confirming.",
+      "State changed since preview or the completion evidence changed. Preview again before confirming.",
     )
   if (state?.pending_commit)
     return yield* refuse(

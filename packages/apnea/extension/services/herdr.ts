@@ -97,7 +97,12 @@ export function herdrCli(
     allowEmptyAck?: boolean
   } = {},
 ): Effect.Effect<HerdrCliResult, HerdrError> {
-  const command = shellJoin(["herdr", ...args])
+  const privateInput =
+    args[0] === "pane" && (args[1] === "run" || args[1] === "send-keys")
+  const command = shellJoin([
+    "herdr",
+    ...(privateInput ? args.slice(0, 3) : args),
+  ])
   return Effect.gen(function* () {
     const result = yield* Effect.result(
       processService.run({
@@ -109,7 +114,7 @@ export function herdrCli(
     )
     if (Result.isFailure(result)) {
       const error = result.failure
-      const raw = processRaw(error)
+      const raw = privateInput ? "pane input withheld" : processRaw(error)
       if (error instanceof ProcessExitError) {
         return { ok: false, json: null, raw }
       }
@@ -118,7 +123,9 @@ export function herdrCli(
         (error instanceof ProcessTimeoutError ||
           error instanceof ProcessCancelledError)
       return yield* new HerdrError({
-        message: `${command} failed: ${error.message}${raw ? `: ${raw.trim()}` : ""}`,
+        message: privateInput
+          ? `${command} failed (${error._tag})`
+          : `${command} failed: ${error.message}${raw ? `: ${raw.trim()}` : ""}`,
         command,
         details: {
           ...(deliveryUnknown ? { delivery: "unknown" } : {}),
@@ -126,7 +133,9 @@ export function herdrCli(
         },
       })
     }
-    const raw = `${result.success.stdout}${result.success.stderr}`
+    const raw = privateInput
+      ? "pane input withheld"
+      : `${result.success.stdout}${result.success.stderr}`
     const line = result.success.stdout.trim().split(/\n/).filter(Boolean).pop()
     if (!line) {
       // Herdr 0.9.3 emits no body on successful pane input commands.

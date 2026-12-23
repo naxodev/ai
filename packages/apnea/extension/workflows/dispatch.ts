@@ -3,7 +3,7 @@ import {
   formatVerifyBlock,
   verifySectionHelp,
 } from "../domain/verify-commands.ts"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { Cause, Clock, Effect, Exit, Result } from "effect"
 import { inferKind } from "../domain/artifact-kind.ts"
@@ -588,10 +588,12 @@ export const dispatchWorkflow = (
     // Resolve the interactive command before mutating artifacts. Apnea never
     // falls back to a profile's oneshot command, even outside Herdr.
     const roleCmd = yield* config.resolveRoleCmd(cfg, role, "interactive")
-    const profileFingerprint = JSON.stringify([
+    const profileIdentity = JSON.stringify([
       cfg.roles[role]?.profile ?? null,
       roleCmd,
     ])
+    const profileFingerprint =
+      "sha256:" + createHash("sha256").update(profileIdentity).digest("hex")
 
     // Apply the untracked-file limit before creating an isolated Git index.
     if (role === "reviewer") {
@@ -777,7 +779,10 @@ export const dispatchWorkflow = (
     const cmd = roleCmd
     const remembered = state.role_panes[role] ?? null
     const prefer =
-      remembered?.profile_fingerprint === profileFingerprint ? remembered : null
+      remembered?.profile_fingerprint === profileFingerprint ||
+      remembered?.profile_fingerprint === profileIdentity
+        ? remembered
+        : null
     const recordPaneOwnership = (pane: RolePaneRef) => {
       state.acquired_panes ??= Object.values(state.role_panes).map((p) => ({
         pane_id: p.pane_id,
@@ -870,7 +875,7 @@ export const dispatchWorkflow = (
       pane_id: r.pane_id,
       label: r.label,
       reused: r.reused,
-      cmd,
+      executable: cmd[0],
       prompt,
       prompt_accepted: r.prompt_accepted,
       prompt_attempts: r.prompt_attempts,

@@ -7,7 +7,11 @@ import { ConfigError } from "../errors.ts"
 export const PERSISTED_INPUT_MAX_BYTES = 1024 * 1024
 
 export interface FileSystemService {
-  /** Hash raw state bytes, including corrupt UTF-8, with bounded memory and IO. */
+  readonly projectFileSize: (
+    root: string,
+    source: string,
+  ) => Effect.Effect<number, ConfigError>
+  /** Hash raw file bytes, including corrupt UTF-8, with bounded memory and IO. */
   readonly fingerprintProjectFile: (
     root: string,
     source: string,
@@ -305,6 +309,17 @@ function fsyncParentDirectory(target: string): void {
 export const FileSystemLive = Layer.succeed(
   FileSystem,
   FileSystem.of({
+    projectFileSize: (root, source) =>
+      projectEffect(() => {
+        const target = secureProjectPath(root, source)
+        const stat = fs.lstatSync(target)
+        if (!stat.isFile())
+          throw new ConfigError({
+            message: "Expected a regular project file",
+            path: target,
+          })
+        return stat.size
+      }),
     fingerprintProjectFile: (root, source) =>
       projectEffect(() => {
         const target = secureProjectPath(root, source)

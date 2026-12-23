@@ -5,6 +5,8 @@ import {
   mkdtempSync,
   mkdirSync,
   rmSync,
+  renameSync,
+  symlinkSync,
   writeFileSync,
   readFileSync,
 } from "node:fs"
@@ -355,6 +357,15 @@ test("finish keeps phase evidence, requires worker confirmation and leaves the n
   const pr = await f.complete("pr_description", done + "Delivered greeting.")
   const preview = await f.ok("finish")
   const token = "--confirm=" + preview.data?.confirmation
+  const file = join(f.home, "repo", String(log))
+  renameSync(file, file + ".real")
+  symlinkSync(file + ".real", file)
+  expect(await f.call("finish", token, "--stopped-work")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("evidence"),
+  })
+  rmSync(file)
+  renameSync(file + ".real", file)
   expect((await f.call("abandon", token, "--stopped-work")).ok).toBe(false)
   expect(await f.call("finish", token)).toMatchObject({
     ok: false,

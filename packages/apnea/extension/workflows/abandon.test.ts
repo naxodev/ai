@@ -1,4 +1,5 @@
 import { historyWorkflow } from "./history.ts"
+import { statusWorkflow } from "./status.ts"
 import { renderHuman, renderJson } from "../cli/format.ts"
 import { formatResult } from "../result.ts"
 import { describe, expect } from "bun:test"
@@ -339,6 +340,68 @@ describe("completed run evidence", () => {
     },
   )
   itEffect(
+    "a PR description cannot carry a contradictory review verdict into a completed archive",
+    () => {
+      const t = harness()
+      return Effect.gen(function* () {
+        yield* startWorkflow({ goal: "deliver" }, root)
+        const store = yield* RunStore
+        const state = yield* store.require(root)
+        state.step = "done"
+        yield* store.save(state, root)
+        t.fs.files.set(
+          prDescriptionPath(root, state.run_id),
+          "---\nstatus: done\nverdict: broken\n---\nDone.",
+        )
+        const result = yield* Effect.result(abandonWorkflow({}, root, "finish"))
+        expect(expectFailure(result, "GateRefused").gate).toBe("finish")
+        expect(t.fs.files.has(statePath(root))).toBe(true)
+      }).pipe(Effect.provide(t.layer))
+    },
+  )
+
+  itEffect(
+    "legacy pane launch arguments stay out of status, resume, previews and audits",
+    () => {
+      const t = harness()
+      return Effect.gen(function* () {
+        yield* startWorkflow({ goal: "private profile" }, root)
+        const store = yield* RunStore
+        const state = yield* store.require(root)
+        delete state.acquired_panes
+        state.role_panes.coder = {
+          pane_id: "owned",
+          label: "coder",
+          profile_fingerprint: '["private",["pi","--key","test-secret"]]',
+        }
+        yield* store.save(state, root)
+        const before = t.fs.files.get(statePath(root))
+        const preview = yield* abandonWorkflow({}, root)
+        expect(JSON.stringify(preview)).not.toContain("test-secret")
+        expect(preview.data?.acquired_panes).toEqual([
+          { pane_id: "owned", label: "coder" },
+        ])
+        expect(JSON.stringify(yield* statusWorkflow(root))).not.toContain(
+          "test-secret",
+        )
+        expect(
+          JSON.stringify(
+            yield* startWorkflow({ goal: "", action: "resume" }, root),
+          ),
+        ).not.toContain("test-secret")
+        const result = yield* abandonWorkflow(
+          { confirm: String(preview.data?.confirmation), stopped_work: true },
+          root,
+        )
+        expect(t.fs.files.get(String(result.data?.audit))).not.toContain(
+          "test-secret",
+        )
+        expect(t.fs.files.get(String(result.data?.backup))).toEqual(before)
+      }).pipe(Effect.provide(t.layer))
+    },
+  )
+
+  itEffect(
     "CLI and Pi show compact history with commit and evidence paths while JSON preserves the full goal",
     () => {
       const t = harness()
@@ -357,8 +420,24 @@ describe("completed run evidence", () => {
           prDescriptionPath(root, state.run_id),
           "---\nstatus: done\n---\nDelivered.",
         )
+        const absent = yield* Effect.result(abandonWorkflow({}, root, "finish"))
+        expect(expectFailure(absent, "GateRefused").message).toContain(log)
+        const contents = "a".repeat(1024 * 1024 + 1)
+        t.fs.files.set(root + "/" + log, contents)
         const preview = yield* abandonWorkflow({}, root, "finish")
         const confirm = String(preview.data?.confirmation)
+        t.fs.files.set(root + "/" + log, "updated")
+        const replaced = yield* Effect.result(
+          abandonWorkflow({ confirm, stopped_work: true }, root, "finish"),
+        )
+        expect(expectFailure(replaced, "GateRefused").gate).toBe("finish")
+        t.fs.files.delete(root + "/" + log)
+        const lost = yield* Effect.result(
+          abandonWorkflow({ confirm, stopped_work: true }, root, "finish"),
+        )
+        expect(expectFailure(lost, "GateRefused").gate).toBe("finish")
+        expect(t.fs.files.has(statePath(root))).toBe(true)
+        t.fs.files.set(root + "/" + log, contents)
         yield* abandonWorkflow({ confirm, stopped_work: true }, root, "finish")
         const report = yield* historyWorkflow(root)
         expect(JSON.parse(renderJson(report)).data.runs[0].goal).toBe(goal)
@@ -368,6 +447,12 @@ describe("completed run evidence", () => {
           expect(text).toContain("pr-description.md")
           expect(text.split("\n").length).toBeLessThan(7)
         }
+        t.fs.files.delete(root + "/" + log)
+        const damaged = yield* historyWorkflow(root)
+        expect(damaged.data.runs[0]).toMatchObject({
+          unavailable_evidence: [log],
+        })
+        expect(damaged.message).toContain("Unavailable")
       }).pipe(Effect.provide(t.layer))
     },
   )

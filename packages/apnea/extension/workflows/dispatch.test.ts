@@ -516,12 +516,40 @@ describe("dispatchWorkflow (fake layers)", () => {
         expect(saved.role_panes.planner).toEqual({
           pane_id: "pane-42",
           label: "apnea:planner:abc",
-          profile_fingerprint: '["pi",["pi"]]',
+          profile_fingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
         })
       }).pipe(Effect.provide(layer))
     },
   )
 
+  itEffect(
+    "dispatch passes private flags only to the worker and reuses its pane by digest",
+    () => {
+      const fs = seedFs(baseState())
+      const cfg = {
+        ...INTERACTIVE_CFG,
+        profiles: {
+          pi: { cmd_interactive: ["pi", "--private", "test-secret"] },
+        },
+      }
+      const t = layerOf(fs, { cfg })
+      return Effect.gen(function* () {
+        const first = yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+        expect(t.herdr.interactiveCalls[0]?.cmd).toContain("test-secret")
+        expect(JSON.stringify(first)).not.toContain("test-secret")
+        expect(fs.files.get(statePath(ROOT))).not.toContain("test-secret")
+        const panes = savedState(fs).role_panes
+        fs.files.set(
+          statePath(ROOT),
+          JSON.stringify(baseState({ role_panes: panes })),
+        )
+        yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+        expect(t.herdr.interactiveCalls[1]?.prefer?.pane_id).toBe(
+          panes.planner?.pane_id,
+        )
+      }).pipe(Effect.provide(t.layer))
+    },
+  )
   itEffect(
     "reuses a role pane only while its effective profile and command match",
     () => {
@@ -585,11 +613,15 @@ describe("dispatchWorkflow (fake layers)", () => {
         expect(
           savedState(profileChanged.fakeFs).role_panes.planner
             ?.profile_fingerprint,
-        ).toBe('["alternate",["pi"]]')
+        ).not.toEqual(
+          savedState(matchingFs).role_panes.planner?.profile_fingerprint,
+        )
         expect(
           savedState(commandChanged.fakeFs).role_panes.planner
             ?.profile_fingerprint,
-        ).toBe('["pi",["pi","--new"]]')
+        ).not.toEqual(
+          savedState(matchingFs).role_panes.planner?.profile_fingerprint,
+        )
       })
     },
   )

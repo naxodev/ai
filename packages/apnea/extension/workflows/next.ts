@@ -2,6 +2,19 @@ import { nextAfter } from "../domain/state-machine.ts"
 import type { RunState } from "../domain/types.ts"
 import { ok } from "../result.ts"
 
+/** Legacy pane fingerprints can contain the full command line. */
+export function publicState(state: RunState) {
+  return {
+    ...state,
+    role_panes: Object.fromEntries(
+      Object.entries(state.role_panes).map(([role, { pane_id, label }]) => [
+        role,
+        { pane_id, label },
+      ]),
+    ),
+  }
+}
+
 export function guidedResult(
   state: RunState,
   message: string,
