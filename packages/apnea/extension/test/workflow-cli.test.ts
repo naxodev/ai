@@ -389,6 +389,12 @@ test("finish keeps phase evidence, requires worker confirmation and leaves the n
   ])
   expect(f.read(String(log))).toContain("exit=0")
   expect(f.read(pr)).toContain("Delivered greeting.")
+  rmSync(file)
+  const damaged = await f.ok("history")
+  expect(damaged.data?.runs).toMatchObject([
+    { goal: "Same goal", unavailable_evidence: [log] },
+  ])
+  expect(damaged.message).toContain("Unavailable")
   expect((await f.ok("status")).data?.state).toEqual(next.data?.state)
 }, 30_000)
 

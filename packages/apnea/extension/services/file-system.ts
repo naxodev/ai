@@ -219,9 +219,19 @@ function createTrustedGlobalDirectories(
 
 function projectEffect<A>(operation: () => A): Effect.Effect<A, ConfigError> {
   return Effect.try({ try: operation, catch: (error) => error }).pipe(
-    Effect.catch((error) =>
-      error instanceof ConfigError ? Effect.fail(error) : Effect.die(error),
-    ),
+    Effect.catch((error) => {
+      if (error instanceof ConfigError) return Effect.fail(error)
+      // Evidence may disappear or become unreadable between preview and use.
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        ["ENOENT", "EACCES", "EPERM", "ELOOP", "ENOTDIR", "EISDIR"].includes(
+          String(error.code),
+        )
+      )
+        return Effect.fail(new ConfigError({ message: error.message }))
+      return Effect.die(error)
+    }),
   )
 }
 
