@@ -820,3 +820,42 @@ test.each(["next", "prev"] as const)(
     view.controller.dispose()
   },
 )
+
+test("an active seek must bind to the displayed client before a synchronous replacement snapshot", async () => {
+  const { client } = createClient()
+  const issued: string[] = []
+  client.seek = (position: number) => {
+    issued.push(String(client.state.state.track?.id))
+    return client.command("seek:" + position)
+  }
+  const view = harness(client)
+  await flush()
+  const active = view.controller.seek(140_000)
+  client.emitState(player("B"))
+  await active
+  expect(issued).toEqual(["A"])
+  view.controller.dispose()
+})
+
+test("details learned after queuing a seek prevent a later conflicting recording from receiving it", async () => {
+  const initial = player("A")
+  initial.track!.artists = ""
+  const { client, calls } = createClient(initial)
+  const view = harness(client)
+  await flush()
+  const gate = deferred<void>()
+  client.gate = gate.promise
+  const first = view.controller.seek(10_000)
+  await flush()
+  const queued = view.controller.seek(140_000)
+  for (const artists of ["Alice", "", "Bob"]) {
+    const snapshot = player("A")
+    snapshot.track!.artists = artists
+    client.emitState(snapshot)
+  }
+  gate.resolve()
+  await Promise.all([first, queued])
+  expect(calls).toEqual(["seek:10000"])
+  expect(view.session.loading).toBeFalse()
+  view.controller.dispose()
+})

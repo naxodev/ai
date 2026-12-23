@@ -585,7 +585,16 @@ export function createSessionSystemMedia(
       await (await activeClient()).previous()
     },
     async seek(positionMs) {
-      await (await activeClient()).seek(positionMs)
+      // Bind the seek to the current client revision before any async handoff.
+      // A retained view while reconnecting cannot authorize a new seek.
+      if (
+        disposed ||
+        !client ||
+        latestConnection?.type !== "connected" ||
+        !latest?.state.track
+      )
+        return
+      await client.seek(positionMs)
     },
     subscribe(listener) {
       if (disposed) return () => {}

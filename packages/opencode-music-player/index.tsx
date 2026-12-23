@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { sameTrackIdentity } from "@naxodev/music-core"
+import { sameTrackIdentity, retainTrackIdentity } from "@naxodev/music-core"
 import { Plugin } from "@opencode/plugin/tui"
 import { createSessionSystemMedia, openNowPlayingApp } from "./system-media.ts"
 import {
@@ -124,6 +124,7 @@ export function createController(
   let receivedSnapshot = false
   let activeSeek: SeekIntent | null = null
   let latestSeek: SeekIntent | null = null
+  let recording: Track | null = null
   const pending = new Set<() => void>()
   const isActive = () => !disposed
 
@@ -310,8 +311,16 @@ export function createController(
     if (event?.type === "snapshot") {
       receivedSnapshot = true
       const next = event.state.track
-      if (latestSeek && (!next || !sameTrackIdentity(latestSeek.track, next)))
+      if (
+        latestSeek &&
+        (!next ||
+          !sameTrackIdentity(latestSeek.track, next) ||
+          (recording && !sameTrackIdentity(recording, next)))
+      )
         cancelQueuedSeek()
+      recording = next
+        ? retainTrackIdentity(recording, { ...next, artwork: null })
+        : null
       setSession((draft) => {
         draft.player = mergePlayerSnapshot(draft.player, event.state)
       })
@@ -323,7 +332,10 @@ export function createController(
       // takes precedence over provider status, and clearing it restores the
       // latest daemon lifecycle state without requiring a repeated event.
       setLifecycleError(event.message, event.source)
-      if (event.message !== null) cancelQueuedSeek()
+      if (event.message !== null) {
+        cancelQueuedSeek()
+        if (event.source === "connection") recording = null
+      }
     }
   })
   presentationDisposer = media.subscribePresentation((event) => {
