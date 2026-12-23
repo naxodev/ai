@@ -190,18 +190,17 @@ test("production session controller receives replay/live/replacement state witho
   view.controller.dispose()
 })
 
-test("commands delegate immediately, retain narrow latest seek, and preserve loading", async () => {
+test("toggle and same-recording seeks delegate immediately, retain the latest seek and preserve loading", async () => {
   const { client, calls } = createClient()
   const gate = deferred<void>()
   client.gate = gate.promise
   const view = harness(client)
   await flush()
   const play = view.controller.playPause()
-  const next = view.controller.next()
   const firstSeek = view.controller.seek(10_000)
   const latestSeek = view.controller.seek(20_000)
   await flush()
-  expect(calls).toEqual(["toggle", "next", "seek:10000"])
+  expect(calls).toEqual(["toggle", "seek:10000"])
   expect(view.session.loading).toBeTrue()
   expect(view.session.player).toMatchObject({
     is_playing: false,
@@ -210,8 +209,8 @@ test("commands delegate immediately, retain narrow latest seek, and preserve loa
     track: { duration_ms: 180_000 },
   })
   gate.resolve()
-  await Promise.all([play, next, firstSeek, latestSeek])
-  expect(calls).toEqual(["toggle", "next", "seek:10000", "seek:20000"])
+  await Promise.all([play, firstSeek, latestSeek])
+  expect(calls).toEqual(["toggle", "seek:10000", "seek:20000"])
   expect(view.session.loading).toBeFalse()
   expect(view.session.player).toMatchObject({
     is_playing: false,
@@ -789,6 +788,34 @@ test.each(["B", "idle", "A"])(
     expect(calls).toEqual(
       name === "A" ? ["seek:10000", "seek:140000"] : ["seek:10000"],
     )
+    expect(view.session.loading).toBeFalse()
+    view.controller.dispose()
+  },
+)
+
+test.each(["next", "prev"] as const)(
+  "a local seek waiting behind a held command cannot cross %s",
+  async (action) => {
+    const { client, calls } = createClient()
+    const view = harness(client)
+    await flush()
+    const gate = deferred<void>()
+    client.gate = gate.promise
+    const first = view.controller.seek(10_000)
+    await flush()
+    const queued = view.controller.seek(140_000)
+    const navigation = view.controller[action]()
+    const whileSwitching = view.controller.seek(20_000)
+    await flush()
+    gate.resolve()
+    await Promise.all([first, queued, navigation, whileSwitching])
+    expect(calls).toEqual([
+      "seek:10000",
+      action === "next" ? "next" : "previous",
+    ])
+    client.emitState(player("B"))
+    await view.controller.seek(20_000)
+    expect(calls.at(-1)).toBe("seek:20000")
     expect(view.session.loading).toBeFalse()
     view.controller.dispose()
   },

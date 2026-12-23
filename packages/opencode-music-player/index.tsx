@@ -259,7 +259,18 @@ export function createController(
   // Each click toggles daemon state at dequeue time, including rapid clicks.
   const playPause = () => runCommand(() => media.toggle())
 
+  let navigating = 0
+  const navigate = (command: () => Promise<unknown>) => {
+    if (!isActive()) return Promise.resolve()
+    cancelQueuedSeek()
+    navigating++
+    return runCommand(command, () => {
+      navigating--
+    })
+  }
+
   const seek = (positionMs: number) => {
+    if (navigating > 0) return Promise.resolve()
     const target = seekTarget(
       positionMs,
       presentationDuration(session.player?.track),
@@ -351,8 +362,8 @@ export function createController(
     },
     playPause,
     seek,
-    next: () => runCommand(() => media.next()),
-    prev: () => runCommand(() => media.previous()),
+    next: () => navigate(() => media.next()),
+    prev: () => navigate(() => media.previous()),
     dispose() {
       if (disposed) return
       disposed = true
