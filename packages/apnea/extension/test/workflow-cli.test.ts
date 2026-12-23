@@ -486,3 +486,42 @@ test("doctor diagnoses missing tools and bindings without launching agents or cr
   expect(() => f.read("launched")).toThrow()
   expect(() => f.read(".apnea/state.json")).toThrow()
 })
+
+test("doctor isolates a role with no command while start still rejects the invalid profile", async () => {
+  const f = fixture()
+  for (const incomplete of [
+    {},
+    { cmd_interactive: [] },
+    { cmd_interactive: [""] },
+  ]) {
+    writeFileSync(
+      join(f.home, ".config/apnea/config.json"),
+      JSON.stringify({
+        profiles: {
+          local: { cmd_interactive: ["sh", "private-flag"] },
+          incomplete,
+        },
+        roles: {
+          planner: { profile: "local" },
+          reviewer: { profile: "incomplete" },
+          coder: { profile: "local" },
+        },
+      }),
+    )
+    const result = await f.ok("doctor")
+    expect(result.data).toMatchObject({
+      ready: false,
+      roles: {
+        planner: { status: "available" },
+        reviewer: {
+          profile: "incomplete",
+          status: "missing_interactive_command",
+        },
+        coder: { status: "available" },
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain("private-flag")
+    expect((await f.call("start", "invalid")).ok).toBe(false)
+    expect(() => f.read(".apnea/state.json")).toThrow()
+  }
+})

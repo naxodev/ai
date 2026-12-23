@@ -31,7 +31,7 @@ export const doctorWorkflow = Effect.fn("Apnea.doctor")(function* (
         ? "missing_binding"
         : !spec
           ? "unknown_profile"
-          : !exe
+          : !exe?.trim()
             ? "missing_interactive_command"
             : onPath(exe)
               ? "available"
@@ -46,7 +46,15 @@ export const doctorWorkflow = Effect.fn("Apnea.doctor")(function* (
       ] as const
     }),
   )
+  const incompleteProfiles = Object.entries(settings?.profiles ?? {})
+    .filter(
+      ([, profile]) =>
+        !profile.cmd_interactive?.[0]?.trim() &&
+        !profile.cmd_oneshot?.[0]?.trim(),
+    )
+    .map(([name]) => name)
   const ready =
+    incompleteProfiles.length === 0 &&
     vcsAvailable &&
     dispatch !== "blocked" &&
     Object.values(roles).every((r) => r.status === "available")
@@ -59,6 +67,9 @@ export const doctorWorkflow = Effect.fn("Apnea.doctor")(function* (
       vcs,
       vcs_available: vcsAvailable,
       roles,
+      ...(incompleteProfiles.length
+        ? { incomplete_profiles: incompleteProfiles }
+        : {}),
       dispatch,
       herdr: {
         installed: onPath("herdr"),

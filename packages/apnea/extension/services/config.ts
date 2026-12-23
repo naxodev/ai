@@ -51,7 +51,10 @@ export const ConfigLive = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FileSystem
 
-    const inspect = (root: string): Effect.Effect<ApneaConfig, ConfigError> =>
+    const readSettings = (
+      root: string,
+      mode: "runtime" | "diagnostics",
+    ): Effect.Effect<ApneaConfig, ConfigError> =>
       Effect.gen(function* () {
         const trustedHome = os.homedir()
         const gPath = globalConfigPath(trustedHome)
@@ -64,7 +67,7 @@ export const ConfigLive = Layer.effect(
         }
         const gText = yield* fs.readTrustedGlobalFile(trustedHome, gPath)
         const gRaw = yield* parseJson(gText, gPath)
-        const gDecoded = decodeGlobalConfig(gRaw)
+        const gDecoded = decodeGlobalConfig(gRaw, mode)
         if (Result.isFailure(gDecoded)) {
           return yield* gDecoded.failure
         }
@@ -85,9 +88,12 @@ export const ConfigLive = Layer.effect(
         return cfg
       })
 
+    const inspect = (root: string) => readSettings(root, "diagnostics")
     const load = (root: string) =>
       Effect.gen(function* () {
-        const validated = validateRoleBindings(yield* inspect(root))
+        const validated = validateRoleBindings(
+          yield* readSettings(root, "runtime"),
+        )
         if (Result.isFailure(validated)) {
           return yield* validated.failure
         }
