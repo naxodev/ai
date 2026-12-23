@@ -142,7 +142,10 @@ describe("setupWorkflow (fake FileSystem)", () => {
       return Effect.gen(function* () {
         const deps = fakeDeps({ onPath: onPathFrom({ codex: true }) })
         for (let pass = 0; pass < 2; pass++) {
-          yield* setupWorkflow({ project: true }, ROOT, deps)
+          const result = yield* setupWorkflow({ project: true }, ROOT, deps)
+          expect(result.data?.roles).toMatchObject({
+            coder: { profile: "custom" },
+          })
           const updated = JSON.parse(fake.files.get(target)!)
           expect(updated).toMatchObject(original)
           expect(updated.roles.reviewer.profile).toBe("codex")
@@ -153,6 +156,68 @@ describe("setupWorkflow (fake FileSystem)", () => {
           roles: { coder: { profile: "codex" } },
         })
       }).pipe(Effect.provide(fake.layer))
+    },
+  )
+
+  itEffect(
+    "a cap-only project keeps following custom global profiles when another CLI is detected",
+    () => {
+      const g = globalConfigPath(),
+        p = projectConfigPath(ROOT)
+      const fs = makeFakeFileSystem({
+        [p]: JSON.stringify({ review_round_cap: 1 }),
+      })
+      const deps = fakeDeps({ onPath: onPathFrom({ pi: true }) })
+      return Effect.gen(function* () {
+        for (const profile of ["custom", "other"]) {
+          fs.files.set(
+            g,
+            JSON.stringify({
+              profiles: {
+                [profile]: { cmd_interactive: ["local", "--secret-test"] },
+              },
+              roles: { reviewer: { profile } },
+            }),
+          )
+          const result = yield* setupWorkflow({ project: true }, ROOT, deps)
+          expect(result.data?.roles).toMatchObject({ reviewer: { profile } })
+          expect(JSON.stringify(result.data?.notes)).not.toContain(
+            "reviewer bound to pi-default",
+          )
+          const overlay = JSON.parse(fs.files.get(p)!)
+          expect(overlay.roles?.reviewer).toBeUndefined()
+          expect(overlay.review_round_cap).toBe(1)
+          expect(fs.files.get(p)).not.toContain("--secret-test")
+        }
+        const forced = yield* setupWorkflow(
+          { project: true, force: true },
+          ROOT,
+          deps,
+        )
+        expect(forced.data?.roles).toMatchObject({
+          reviewer: { profile: "pi-default" },
+        })
+      }).pipe(Effect.provide(fs.layer))
+    },
+  )
+
+  itEffect(
+    "a malformed global role cannot seed a project with an unintended launch command",
+    () => {
+      const g = globalConfigPath(),
+        p = projectConfigPath(ROOT)
+      const input = JSON.stringify({
+        roles: { coder: { cmd_interactive: ["unexpected"] } },
+      })
+      const fs = makeFakeFileSystem({ [g]: input })
+      return Effect.gen(function* () {
+        const result = yield* Effect.result(
+          setupWorkflow({ project: true }, ROOT, fakeDeps()),
+        )
+        expectFailure(result, "ConfigError")
+        expect(fs.files.get(g)).toBe(input)
+        expect(fs.files.has(p)).toBe(false)
+      }).pipe(Effect.provide(fs.layer))
     },
   )
 

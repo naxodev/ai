@@ -137,19 +137,19 @@ describe("buildGlobalConfig", () => {
 describe("detectionNotes", () => {
   test("no claude/codex note", () => {
     expect(detectionNotes(detected())).toContain(
-      "no claude/codex — planner/reviewer bound to pi-default (edit global profiles to change)",
+      "No Claude or Codex executable found. New planner and reviewer bindings default to pi-default.",
     )
     expect(detectionNotes(detected({ claude: true }))).not.toContain(
-      "no claude/codex — planner/reviewer bound to pi-default (edit global profiles to change)",
+      "No Claude or Codex executable found. New planner and reviewer bindings default to pi-default.",
     )
   })
 
   test("no herdr note", () => {
     expect(detectionNotes(detected())).toContain(
-      "herdr not on PATH — pane launch will fail until installed",
+      "Herdr is missing from PATH. Use manual dispatch outside Herdr or install it for pane automation.",
     )
     expect(detectionNotes(detected({ herdr: true }))).not.toContain(
-      "herdr not on PATH — pane launch will fail until installed",
+      "Herdr is missing from PATH. Use manual dispatch outside Herdr or install it for pane automation.",
     )
   })
 
