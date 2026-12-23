@@ -8,14 +8,22 @@ import {
 } from "./parity-harness.ts"
 
 describe("Neovim parity", () => {
-  test.each(["G", "1G", "2G", "dG", "d1G", "1dG", "2dG", "V1Gy", "VGy"])(
-    "%s preserves the direction of a counted line jump",
-    (keys) => {
-      expectParity([
-        { name: keys, text: "one\ntwo\nthree", cursor: 4, keys: [...keys] },
-      ])
-    },
-  )
+  test.each([
+    "G",
+    "1G",
+    "2G",
+    "dG",
+    "d1G",
+    "1dG",
+    "2dG",
+    "V1Gy",
+    "V3Gy",
+    "VGy",
+  ])("%s preserves the direction of a counted line jump", (keys) => {
+    expectParity([
+      { name: keys, text: "one\ntwo\nthree\nfour", cursor: 4, keys: [...keys] },
+    ])
+  })
   test("line ends use complete graphemes at nonzero offsets and stop at empty lines", () => {
     expectParity([
       {
