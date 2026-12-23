@@ -101,8 +101,9 @@ function scheduleRemoval(
       runtime.identity = ""
       runtime.png = ""
     })
+  // Give the first delete a chance to run even when the last view is closed.
+  // Only retries are unreferenced so they cannot hold the host open.
   runtime.cleanup = setTimeout(remove, 0)
-  runtime.cleanup.unref()
 }
 
 export function imageIdForArtwork(_artworkId: string): number {

@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
+import { waitForCleanup } from "./wait-for-cleanup.ts"
 import { Show, createSignal } from "solid-js"
 import { testRender, useRenderer } from "@opentui/solid"
 import type { Plugin } from "@opencode/plugin/tui"
@@ -129,8 +130,6 @@ for (const replacement of [false, true])
     let visible: (show: boolean) => void = () => {}
     let removing = false
     let displayed = false
-    const firstDelete = Promise.withResolvers<void>()
-    const acceptedDelete = Promise.withResolvers<void>()
     let deletes = 0
     let accepted = 0
     const app = await testRender(
@@ -148,13 +147,11 @@ for (const replacement of [false, true])
             ) {
               deletes++
               if (deletes === 1) {
-                firstDelete.resolve()
                 if (replacement) queueMicrotask(() => visible(true))
                 return false
               }
               if (deletes < 8) return false
               accepted++
-              acceptedDelete.resolve()
             }
             return true
           },
@@ -184,9 +181,8 @@ for (const replacement of [false, true])
       await app.waitFor(() => displayed)
       removing = true
       visible(false)
-      await firstDelete.promise
+      await waitForCleanup(() => (replacement ? deletes > 0 : accepted > 0))
       if (replacement) await Bun.sleep(100)
-      else await acceptedDelete.promise
       expect(accepted).toBe(replacement ? 0 : 1)
       expect(deletes).toBe(replacement ? 1 : 8)
     } finally {
