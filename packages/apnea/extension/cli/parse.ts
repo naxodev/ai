@@ -54,6 +54,14 @@ const OPERATION_ARGS: Readonly<Record<string, OperationArgSpec>> = {
     maxPositionals: Number.POSITIVE_INFINITY,
   },
   resume: { switches: [], values: [], minPositionals: 0, maxPositionals: 0 },
+  finish: {
+    switches: ["stop-panes", "stopped-work"],
+    values: ["confirm"],
+    minPositionals: 0,
+    maxPositionals: 0,
+  },
+  doctor: { switches: [], values: [], minPositionals: 0, maxPositionals: 0 },
+  history: { switches: [], values: [], minPositionals: 0, maxPositionals: 0 },
   abandon: {
     switches: ["stop-panes", "stopped-work", "acknowledge-corrupt"],
     values: ["confirm"],

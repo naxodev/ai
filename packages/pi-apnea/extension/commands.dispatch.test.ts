@@ -1,3 +1,4 @@
+import { artifactFingerprint } from "../../apnea/extension/domain/frontmatter.ts"
 import { describe, expect, test } from "bun:test"
 import { resolve } from "node:path"
 import { OPERATIONS, type ExecuteOperation } from "@naxodev/apnea"
@@ -11,20 +12,26 @@ import {
 import { expectFailure } from "../../apnea/extension/test/expect-failure.ts"
 import { fakeConfigLayer } from "../../apnea/extension/test/fake-config.ts"
 import { makeFakeFileSystem } from "../../apnea/extension/test/fake-file-system.ts"
-import { fakeVcsLayer } from "../../apnea/extension/test/fake-vcs.ts"
+import {
+  fakeChange,
+  fakeVcsLayer,
+} from "../../apnea/extension/test/fake-vcs.ts"
 import { commitWorkflow } from "../../apnea/extension/workflows/commit.ts"
 import { registerApneaCommands } from "./commands.ts"
 
 type Notify = (message: string, level?: "info" | "warning" | "error") => void
 type Handler = (args: string, ctx: { ui: { notify: Notify } }) => Promise<void>
 
-function captureApneaHandler(execute: ExecuteOperation): Handler {
+function captureApneaHandler(
+  execute: ExecuteOperation,
+  sendUserMessage: (message: string) => void = () => {},
+): Handler {
   let captured: Handler | undefined
   const fakePi = {
     registerCommand: (name: string, options: { handler: Handler }) => {
       if (name === "apnea") captured = options.handler
     },
-    sendUserMessage: () => {},
+    sendUserMessage,
   }
   type ExtensionAPIArg = Parameters<typeof registerApneaCommands>[0]
   registerApneaCommands(
@@ -79,12 +86,19 @@ describe("registerApneaCommands registry parity", () => {
       required_rework: null,
       pending_commit: null,
     } satisfies RunState
+    const review = "---\nstatus: done\nverdict: APPROVED\n---\nlooks good\n"
+    const pkg = "# Phase\n\n```sh\necho ok\n```\n"
     const fs = makeFakeFileSystem({
-      [statePath(root)]: JSON.stringify(state),
-      [abs(state.current_code_review, root)]:
-        "---\nstatus: done\nverdict: APPROVED\n---\nlooks good\n",
-      [abs(state.current_phase_package, root)]:
-        "# Phase\n\n```sh\necho ok\n```\n",
+      [statePath(root)]: JSON.stringify({
+        ...state,
+        review_inputs: {
+          change: fakeChange(state.vcs),
+          phase_package: artifactFingerprint(state.current_phase_package, pkg),
+          verdict: artifactFingerprint(state.current_code_review, review),
+        },
+      }),
+      [abs(state.current_code_review, root)]: review,
+      [abs(state.current_phase_package, root)]: pkg,
     })
     const vcs = fakeVcsLayer({ crashAfterCommitOnce: true })
     const layer = Layer.mergeAll(
@@ -145,7 +159,9 @@ describe("registerApneaCommands registry parity", () => {
     expect(vcs.recorder.completions[1]?.pending).toEqual(
       interrupted.pending_commit,
     )
-    expect(vcs.recorder.bookmarks).toEqual([{ root, slug: "demo" }])
+    expect(vcs.recorder.bookmarks).toEqual([
+      { root, slug: "demo", committedId: "jj commit fake-jj-transaction-id" },
+    ])
   })
 
   test("every verb dispatches exact parameters from valid command input", async () => {
@@ -157,6 +173,17 @@ describe("registerApneaCommands registry parity", () => {
     const handler = captureApneaHandler(execute)
 
     const fixtures = [
+      {
+        input: "finish --confirm=preview --stopped-work",
+        verb: "finish",
+        params: {
+          confirm: "preview",
+          stopped_work: true,
+          stop_panes: undefined,
+        },
+      },
+      { input: "history", verb: "history", params: {} },
+      { input: "doctor", verb: "doctor", params: {} },
       {
         input:
           "abandon --confirm=state-token --stopped-work --acknowledge-corrupt",
@@ -299,4 +326,48 @@ describe("registerApneaCommands registry parity", () => {
       },
     ])
   })
+})
+
+test("resume follows the engine's package revision and never asks a model to reset a cap", async () => {
+  const messages: string[] = []
+  const send = (message: string) => messages.push(message)
+  const resume = captureApneaHandler(
+    async () => ({
+      ok: true,
+      message: "resume",
+      data: { next: "dispatch_role", next_args: { kind: "phase_package" } },
+    }),
+    send,
+  )
+  await run(resume, "resume")
+  expect(messages[0]).toContain("phase_package")
+  const blocked = captureApneaHandler(
+    async () => ({
+      ok: true,
+      message: "blocked",
+      data: { human_next: "apnea reset-rounds plan_review" },
+    }),
+    send,
+  )
+  await run(blocked, "resume")
+  expect(messages).toHaveLength(1)
+})
+
+test("Pi resume preserves the engine's final-phase decision", async () => {
+  const messages: string[] = []
+  const resume = captureApneaHandler(
+    async () => ({
+      ok: true,
+      message: "resume",
+      data: {
+        next: "workflow_commit_phase",
+        next_args: { no_remaining_phases: true },
+      },
+    }),
+    (message) => messages.push(message),
+  )
+  await run(resume, "resume")
+  expect(messages[0]).toContain(
+    'workflow_commit_phase {"no_remaining_phases":true}',
+  )
 })

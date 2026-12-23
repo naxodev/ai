@@ -55,7 +55,7 @@ test("CompactPlayer follows its allocated width across repeated resizes", async 
   expect(row().onSizeChange).toBeFunction()
   const expectFluidRow = (width: number) => {
     expect(row().width).toBe(width)
-    const declaredWidth = row().getLayoutNode().getWidth()
+    const declaredWidth = row().getWidth()
     expect(declaredWidth.value).toBe(100)
     expect(declaredWidth.unit).toBe(2) // Yoga's percent unit; point widths use 1.
   }

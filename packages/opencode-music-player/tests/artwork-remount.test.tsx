@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
+import { waitForCleanup } from "./wait-for-cleanup.ts"
 import { Show, createSignal } from "solid-js"
 import { testRender, useRenderer } from "@opentui/solid"
 import { AlbumArtwork } from "../artwork.tsx"
@@ -57,7 +58,10 @@ test("remounting the same native artwork preserves its image and placement", asy
     expect(writes.some((write) => write.includes("a=T"))).toBeFalse()
     expect(writes.some((write) => write.includes("a=d,d=I"))).toBeFalse()
     unmount()
-    await app.waitFor(() => writes.some((write) => write.includes("a=d,d=I")))
+    // Unmount cleanup runs on a timer even when the renderer is idle.
+    await waitForCleanup(() =>
+      writes.some((write) => write.includes("a=d,d=I")),
+    )
     expect(writes.filter((write) => write.includes("a=d,d=I"))).toHaveLength(1)
   } finally {
     app.renderer.destroy()

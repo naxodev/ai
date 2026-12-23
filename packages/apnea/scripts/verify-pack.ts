@@ -90,6 +90,9 @@ extension/services/vcs.ts
 extension/workflows/abandon.ts
 extension/workflows/commit.ts
 extension/workflows/dispatch.ts
+extension/workflows/doctor.ts
+extension/workflows/history.ts
+extension/workflows/next.ts
 extension/workflows/reset.ts
 extension/workflows/setup.ts
 extension/workflows/start.ts

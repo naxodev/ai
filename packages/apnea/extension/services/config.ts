@@ -18,6 +18,8 @@ import {
 import { FileSystem } from "./file-system.ts"
 
 export interface ConfigService {
+  /** Decoded settings for diagnostics, before enforcing every role binding. */
+  readonly inspect: (root: string) => Effect.Effect<ApneaConfig, ConfigError>
   readonly load: (root: string) => Effect.Effect<ApneaConfig, ConfigError>
   readonly resolveRoleCmd: (
     cfg: ApneaConfig,
@@ -49,7 +51,10 @@ export const ConfigLive = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FileSystem
 
-    const load = (root: string): Effect.Effect<ApneaConfig, ConfigError> =>
+    const readSettings = (
+      root: string,
+      mode: "runtime" | "diagnostics",
+    ): Effect.Effect<ApneaConfig, ConfigError> =>
       Effect.gen(function* () {
         const trustedHome = os.homedir()
         const gPath = globalConfigPath(trustedHome)
@@ -62,7 +67,7 @@ export const ConfigLive = Layer.effect(
         }
         const gText = yield* fs.readTrustedGlobalFile(trustedHome, gPath)
         const gRaw = yield* parseJson(gText, gPath)
-        const gDecoded = decodeGlobalConfig(gRaw)
+        const gDecoded = decodeGlobalConfig(gRaw, mode)
         if (Result.isFailure(gDecoded)) {
           return yield* gDecoded.failure
         }
@@ -80,7 +85,15 @@ export const ConfigLive = Layer.effect(
           cfg = applyProjectConfig(cfg, pDecoded.success)
         }
 
-        const validated = validateRoleBindings(cfg)
+        return cfg
+      })
+
+    const inspect = (root: string) => readSettings(root, "diagnostics")
+    const load = (root: string) =>
+      Effect.gen(function* () {
+        const validated = validateRoleBindings(
+          yield* readSettings(root, "runtime"),
+        )
         if (Result.isFailure(validated)) {
           return yield* validated.failure
         }
@@ -100,6 +113,6 @@ export const ConfigLive = Layer.effect(
         return resolved.success
       })
 
-    return Config.of({ load, resolveRoleCmd })
+    return Config.of({ inspect, load, resolveRoleCmd })
   }),
 )

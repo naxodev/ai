@@ -1,5 +1,12 @@
+import { promptEditor } from "../opentui-editor.ts"
+import { runImplementation } from "./parity-harness.ts"
 import { describe, expect, test } from "bun:test"
-import { EditBufferRenderable, TextareaRenderable } from "@opentui/core"
+import {
+  EditBufferRenderable,
+  TextareaRenderable,
+  type CliRenderer,
+  type RenderContext,
+} from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { createClipboardWriter } from "../clipboard.ts"
 import {
@@ -15,6 +22,12 @@ import {
   type VimEditor,
 } from "../editor-actions.ts"
 import { createVimState, transition } from "../engine.ts"
+
+// OpenTUI 0.9.18 declares the two optional selection colors on RenderContext,
+// but exposes them as getters returning undefined on its CliRenderer.
+function editorContext(renderer: CliRenderer): RenderContext {
+  return renderer as RenderContext
+}
 
 class FakeEditor implements VimEditor {
   cursorOffset = 0
@@ -143,6 +156,94 @@ function run(
 }
 
 describe("editor action adapter", () => {
+  test.each(["Café 音楽 🎵", "a\tb🇺🇾", "a日本b", "e\u0301\t👩‍🚀 👍🏽"])(
+    "0v$y copies all of %s through native cell offsets",
+    async (text) => {
+      const { renderer, renderOnce } = await createTestRenderer({
+        width: 48,
+        height: 4,
+      })
+      const native = new TextareaRenderable(editorContext(renderer), {
+        id: "clipboard-unicode",
+        initialValue: text,
+      })
+      renderer.root.add(native)
+      native.focus()
+      const editor = promptEditor(native)
+      const state = createVimState("normal")
+      const register = { value: "", linewise: false }
+      const clipboard: string[] = []
+      const effects = {
+        ...mutableEffects(state),
+        writeClipboard: (value: string) => {
+          clipboard.push(value)
+        },
+      }
+      const history = createVimHistory(text)
+      const press = (keys: string) => {
+        for (const key of keys) {
+          syncVisualState(editor, state, effects, false)
+          runActions(
+            editor,
+            transition(state, key).actions,
+            register,
+            state,
+            history,
+            effects,
+          )
+        }
+      }
+      try {
+        await renderOnce()
+        press("0v$")
+        expect(native.getSelectedText()).toBe(text)
+        press("y")
+        expect(clipboard).toEqual([text])
+        expect(register.value).toBe(text)
+        press("0v$d")
+        expect(native.plainText).toBe("")
+        press("u")
+        expect(native.plainText).toBe(text)
+        expect(native.cursorOffset).toBe(0)
+      } finally {
+        native.destroy()
+        renderer.destroy()
+      }
+    },
+  )
+  test("a native cursor after wide text or a tab edits the intended character", async () => {
+    const { renderer } = await createTestRenderer({ width: 40, height: 4 })
+    const text = "音楽\tcontext\n👩‍🚀 next"
+    const native = new TextareaRenderable(editorContext(renderer), {
+      id: "native-after-wide",
+      initialValue: text,
+    })
+    const editor = promptEditor(native)
+    const state = createVimState("normal")
+    const register = { value: "", linewise: false }
+    try {
+      for (const target of ["context", "next"]) {
+        native.setText(text)
+        const index = text.indexOf(target)
+        native.cursorOffset = native.editBuffer.stringIndexToCellOffset(index)
+        runActions(
+          editor,
+          transition(state, "x").actions,
+          register,
+          state,
+          createVimHistory(text),
+          mutableEffects(state),
+        )
+        expect(native.plainText).toBe(
+          text.slice(0, index) + text.slice(index + 1),
+        )
+        expect(register.value).toBe(target.charAt(0))
+      }
+    } finally {
+      native.destroy()
+      renderer.destroy()
+    }
+  })
   test.each([
     {
       key: "w",
@@ -239,7 +340,7 @@ describe("editor action adapter", () => {
         width: 40,
         height: 3,
       })
-      const editor = new TextareaRenderable(renderer, {
+      const editor = new TextareaRenderable(editorContext(renderer), {
         id: "exclusive-motion",
         initialValue: "one two three",
       })
@@ -286,7 +387,7 @@ describe("editor action adapter", () => {
         width: 40,
         height: 3,
       })
-      const editor = new TextareaRenderable(renderer, {
+      const editor = new TextareaRenderable(editorContext(renderer), {
         id: "exclusive-unicode",
         initialValue: `a${grapheme}b`,
       })
@@ -317,7 +418,7 @@ describe("editor action adapter", () => {
 
   test("reloading visual mode restores a selection that survives the next host reconciliation", async () => {
     const { renderer } = await createTestRenderer({ width: 20, height: 3 })
-    const editor = new TextareaRenderable(renderer, {
+    const editor = new TextareaRenderable(editorContext(renderer), {
       id: "reload-editor",
       initialValue: "abc",
     })
@@ -342,7 +443,7 @@ describe("editor action adapter", () => {
     "change-%s keeps its selected text until the edit commits",
     async (key, remaining, removed) => {
       const { renderer } = await createTestRenderer({ width: 20, height: 3 })
-      const editor = new TextareaRenderable(renderer, {
+      const editor = new TextareaRenderable(editorContext(renderer), {
         id: "change-editor",
         initialValue: "one two",
       })
@@ -369,7 +470,7 @@ describe("editor action adapter", () => {
 
   test("deletes a complete emoji selected through the pinned EditBufferRenderable", async () => {
     const { renderer } = await createTestRenderer({ width: 20, height: 3 })
-    const editor = new TextareaRenderable(renderer, {
+    const editor = new TextareaRenderable(editorContext(renderer), {
       id: "emoji-editor",
       initialValue: "a😀b",
     })
@@ -861,7 +962,7 @@ describe("editor action adapter", () => {
     expect(editor.cursorOffset).toBe(3)
   })
 
-  test("visual paste records deletion shape for dot instead of another paste", () => {
+  test("visual P repeat pastes again and one undo restores only the repeated edit", () => {
     const editor = new FakeEditor("abcdef")
     editor.cursorOffset = 2
     editor.setSelection(1, 3)
@@ -880,22 +981,26 @@ describe("editor action adapter", () => {
     )
 
     expect(editor.plainText).toBe("aXYdef")
-    expect(history.lastChange).toEqual({
-      actions: [
-        {
-          type: "visual-operator",
-          operator: "delete",
-          linewise: false,
-          shape: {
-            graphemes: 2,
-            lines: 1,
-            endColumn: 3,
-            linewise: false,
-          },
-          preserveRegister: true,
-        },
-      ],
-    })
+    editor.cursorOffset = 3
+    runActions(
+      editor,
+      [{ type: "repeat" }],
+      register,
+      state,
+      history,
+      mutableEffects(state),
+    )
+    expect(editor.plainText).toBe("aXYXYf")
+    expect(register.value).toBe("XY")
+    runActions(
+      editor,
+      [{ type: "undo" }],
+      register,
+      state,
+      history,
+      mutableEffects(state),
+    )
+    expect(editor.plainText).toBe("aXYdef")
   })
 
   test("valid no-op visual outdent and join still leave visual mode", () => {
@@ -1540,5 +1645,101 @@ describe("editor action adapter", () => {
       actionEffects,
     )
     expect(editor.plainText).toBe("aa")
+  })
+})
+
+describe("Markdown fences in prompts", () => {
+  const text =
+    "Explain:\n```ts\nconst s = '😀'\n```\nThen fix:\n~~~~log\nfirst\n~~~\nlast\n~~~~~\nKeep this."
+  function edit(buffer: string, at: string, keys: string[]) {
+    const cursor = buffer.indexOf(at)
+    expect(cursor).toBeGreaterThanOrEqual(0)
+    return runImplementation({
+      name: "edit the selected fence",
+      text: buffer,
+      cursor,
+      keys,
+    })
+  }
+  test("cif replaces only the body and one undo restores it", () => {
+    const keys = ["c", "i", "f", "X", "escape"]
+    expect(edit(text, "😀", keys)).toMatchObject({
+      text: text.replace("const s = '😀'", "X"),
+      mode: "normal",
+      register: { text: "const s = '😀'", type: "characterwise" },
+    })
+    expect(edit(text, "const", [...keys, "u"]).text).toBe(text)
+  })
+  test("daf removes only the enclosing block, respecting marker length and kind", () => {
+    const remaining = text.slice(0, text.indexOf("~~~~log")) + "Keep this."
+    expect(edit(text, "last", ["d", "a", "f"]).text).toBe(remaining)
+    expect(edit(text, "~~~~log", ["v", "a", "f", "d"]).text).toBe(remaining)
+    expect(edit(text, "~~~~~", ["y", "i", "f"]).register.text).toBe(
+      "first\n~~~\nlast",
+    )
+  })
+  test("long backtick fences can quote a shorter fenced block", () => {
+    const buffer = "Intro\n  ````md\n```sh\nhello\n```\n  ````"
+    expect(edit(buffer, "hello", ["v", "i", "f", "y"]).register.text).toBe(
+      "```sh\nhello\n```",
+    )
+    expect(edit(buffer, "md", ["d", "a", "f"]).text).toBe("Intro")
+  })
+  for (const buffer of [
+    "```ts\n```",
+    "~~~\n\n~~~",
+    "~~~\r\n~~~",
+    "~~~\nunfinished",
+    "plain text",
+  ]) {
+    test(`a missing inner selection cannot delete a marker or a prior selection in ${JSON.stringify(buffer)}`, () => {
+      for (const operator of ["d", "c", "y"]) {
+        const result = edit(buffer, buffer, ["v", "i", "f", operator])
+        expect(result.text).toBe(buffer)
+        expect(result.register.text).toBe("")
+      }
+      expect(edit(buffer, buffer, ["v", "i", "f"])).toMatchObject({
+        mode: "normal",
+        pending: false,
+        text: buffer,
+      })
+    })
+  }
+  test("CRLF markers and separators survive inner, whole-block and empty changes", () => {
+    const block = "~~~log\r\nbody\r\n~~~"
+    const doc = "start\r\n" + block + "\r\nend"
+    expect(edit(doc, "body", ["y", "i", "f"]).register.text).toBe("body")
+    expect(edit(doc, "body", ["v", "i", "f", "d"]).text).toBe(
+      doc.replace("body", ""),
+    )
+    expect(edit(doc, "body", ["c", "i", "f", "X", "escape"]).text).toBe(
+      doc.replace("body", "X"),
+    )
+    expect(edit(doc, "body", ["d", "a", "f"]).text).toBe("start\r\nend")
+    expect(edit("start\r\n" + block, "body", ["d", "a", "f"]).text).toBe(
+      "start",
+    )
+    for (const empty of ["~~~\r\n~~~", "~~~\r\n\r\n~~~"])
+      expect(edit(empty, "~~~", ["c", "i", "f", "X", "escape"]).text).toBe(
+        "~~~\r\nX\r\n~~~",
+      )
+  })
+  test("a change into an empty block leaves the closing marker on a separate line", () => {
+    expect(edit("```ts\n```", "ts", ["c", "i", "f", "X", "escape"]).text).toBe(
+      "```ts\nX\n```",
+    )
+  })
+  test.each([
+    "prose only",
+    "    ```\ntext\n    ```",
+    "~~~log\nx\n```",
+    "prose\n```\nx\n```",
+    "prose\n~~~",
+  ])("incomplete or outside fence keeps the prompt intact: %s", (buffer) => {
+    expect(edit(buffer, buffer, ["d", "a", "f"])).toMatchObject({
+      text: buffer,
+      mode: "normal",
+      pending: false,
+    })
   })
 })

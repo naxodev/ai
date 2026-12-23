@@ -1,3 +1,10 @@
+import { createMusicSessionClient } from "@naxodev/music-core";
+import { createFakeProvider } from "../../music-core/session/provider.ts";
+import { startMusicSessionServer } from "../../music-core/session/server.ts";
+import {
+	resolveArtworkPresentation,
+	trackArtworkIdentity,
+} from "../extensions/music-dock/artwork.ts";
 import { expect, test } from "bun:test";
 import type {
 	ArtworkIdentity,
@@ -9,13 +16,21 @@ import type {
 	ReconnectingMusicSessionClientOptions,
 	RevisionedState,
 } from "@naxodev/music-core";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+	visibleWidth,
+	TuiMainScreen,
+	type Terminal,
+} from "@earendil-works/pi-tui";
 import {
 	createMusicDock,
 	musicChipOverlayContract,
 	musicSidebarOverlayContract,
 } from "../extensions/music-dock/index.ts";
-import { PNG_1X1_BASE64, PNG_1X1_BYTES } from "./artwork-fixtures.ts";
+import {
+	isCatalogSearch,
+	PNG_1X1_BASE64,
+	PNG_1X1_BYTES,
+} from "./artwork-fixtures.ts";
 
 type Timer = { callback: () => void; active: boolean };
 
@@ -204,6 +219,8 @@ function setup(
 			input: string | URL | Request,
 			init?: RequestInit,
 		) => Promise<Response>;
+		artworkMode?: string | null;
+		tui?: TuiMainScreen;
 		collapseOnStreaming?: boolean;
 		now?: () => number;
 	} = {},
@@ -254,8 +271,7 @@ function setup(
 				return handle.hidden;
 			},
 			focus() {
-				handle.focused = true;
-				handle.hidden = false;
+				if (!handle.hidden) handle.focused = true;
 			},
 			unfocus() {
 				handle.focused = false;
@@ -325,7 +341,7 @@ function setup(
 				hosts.delete(key);
 			}
 			if (content === undefined) return;
-			const component = content(tui, ui.theme);
+			const component = content(extras.tui ?? tui, ui.theme);
 			hosts.set(key, { key, component, disposeCalls: 0 });
 		},
 		// Intentionally no custom() — persistent panel must not use it.
@@ -334,6 +350,13 @@ function setup(
 	const ctx = { mode: "tui", hasUI: true, ui };
 	createMusicDock(
 		{
+			registerFlag: () => {},
+			getFlag: (key: string) =>
+				key === "music-artwork"
+					? extras.artworkMode === undefined
+						? "catalog"
+						: extras.artworkMode
+					: undefined,
 			registerShortcut: (_key: unknown, shortcut: any) =>
 				shortcuts.push(shortcut),
 			registerCommand: (name: string, command: any) => {
@@ -431,7 +454,12 @@ test("session client is created only for a live TUI start with Pi capabilities i
 	expect(options[0]).toMatchObject({
 		clientId: expect.stringMatching(/^pi-music-dock-/),
 		hostKind: "pi",
-		capabilities: ["state-replay", "transport", "native-artwork"],
+		capabilities: expect.arrayContaining([
+			"state-replay",
+			"transport",
+			"native-artwork",
+			"native-artwork-512k",
+		]),
 	});
 	expect(options[0]!.signal).toBeInstanceOf(AbortSignal);
 	expect(client.stateListeners.size).toBe(1);
@@ -971,10 +999,12 @@ test("provider failure falls back to catalog art and paints ready presentation",
 	client.artworkResult = async () => {
 		throw new Error("PROVIDER_FAILURE");
 	};
+	const requests: string[] = [];
 	const dock = setup(async () => client, {
 		fetch: async (input) => {
+			requests.push(String(input));
 			const href = String(input);
-			if (href.includes("itunes.apple.com/search")) {
+			if (isCatalogSearch(href)) {
 				return new Response(
 					JSON.stringify({
 						results: [
@@ -991,7 +1021,7 @@ test("provider failure falls back to catalog art and paints ready presentation",
 					{ status: 200 },
 				);
 			}
-			if (href.includes("mzstatic.com")) {
+			if (new URL(href).origin === "https://is1-ssl.mzstatic.com") {
 				return new Response(PNG_1X1_BYTES, { status: 200 });
 			}
 			throw new Error(`unexpected ${href}`);
@@ -1006,6 +1036,7 @@ test("provider failure falls back to catalog art and paints ready presentation",
 	expect(rendered).not.toContain("no artwork");
 	expect(rendered).not.toContain("loading art");
 	expect(rendered).toContain("Song");
+	expect(requests).toHaveLength(2);
 	// Catalog metadata never replaces daemon-owned playback duration.
 	expect(rendered).toContain("/ 0:00");
 	await dock.shutdown();
@@ -1025,7 +1056,7 @@ test("replacement aborts in-flight catalog fallback so late art cannot paint", a
 	const dock = setup(async () => client, {
 		fetch: async (input) => {
 			const href = String(input);
-			if (href.includes("itunes.apple.com/search")) {
+			if (isCatalogSearch(href)) {
 				catalogStarts++;
 				await catalogGate.promise;
 				return new Response(
@@ -1398,3 +1429,129 @@ test("collapseOnStreaming:false keeps the full panel mounted during streaming", 
 	expect(panelOverlay!.handle.hidden).toBe(false);
 	await dock.shutdown();
 });
+
+test("one focus command reaches the real Pi panel while streaming and Escape restores the editor", async () => {
+	const terminal = { columns: 110, rows: 40, hideCursor() {}, write() {} };
+	const tui = new TuiMainScreen(terminal as unknown as Terminal);
+	tui.requestRender = () => {};
+	const editor = { render: () => [], invalidate() {} };
+	tui.setFocus(editor);
+	const client = new FakeClient();
+	const dock = setup(async () => client, { tui });
+	try {
+		await dock.start();
+		await flush();
+		await dock.fireEvent("agent_start");
+		expect(tui.getFocusedComponent()).toBe(editor);
+		await dock.command("music-focus");
+		const panel = tui.getFocusedComponent();
+		expect(panel).not.toBe(editor);
+		panel?.handleInput?.(" ");
+		await flush();
+		expect(client.calls).toEqual(["toggle"]);
+		panel?.handleInput?.("\x1b");
+		expect(tui.getFocusedComponent()).toBe(editor);
+		terminal.columns = 60;
+		await dock.command("music-focus");
+		expect(tui.getFocusedComponent()).toBe(editor);
+		expect(dock.notifications.at(-1)).toContain("80 columns");
+	} finally {
+		await dock.shutdown();
+	}
+});
+
+test.skipIf(process.platform === "win32")(
+	"Pi negotiates large covers without catalog requests and legacy clients retain playback",
+	async () => {
+		const image = await Bun.file(
+			new URL("../../../docs/media/pi-music-dock/preview.png", import.meta.url),
+		).arrayBuffer();
+		expect(image.byteLength).toBeGreaterThan(64 * 1024);
+		const state = player("paused");
+		const identity = trackArtworkIdentity(state.track!);
+		const provider = createFakeProvider(state);
+		provider.setArtworkResult({
+			type: "available",
+			base64: Buffer.from(image).toString("base64"),
+		});
+		const socketPath = `/tmp/pi-cover-${crypto.randomUUID()}.sock`;
+		const options: ReconnectingMusicSessionClientOptions[] = [];
+		const dock = setup(async (opts) => {
+			options.push(opts);
+			return new FakeClient();
+		});
+		const server = await startMusicSessionServer({ socketPath }, provider);
+		try {
+			await dock.start();
+			await flush();
+			const offer = options[0]!;
+			for (const legacy of [false, true]) {
+				const client = await createMusicSessionClient({
+					...offer,
+					socketPath,
+					...(legacy ? { maxFrameBytes: 64 * 1024 } : {}),
+				});
+				try {
+					let queries = 0;
+					const cover = await resolveArtworkPresentation({
+						identity,
+						signal: new AbortController().signal,
+						loadNative: () => client.artwork(identity),
+						fetch: async () => {
+							queries++;
+							return Response.json({ results: [] });
+						},
+					});
+					expect(cover.kind).toBe(legacy ? "unavailable" : "ready");
+					expect(queries).toBe(legacy ? 1 : 0);
+					await expect(client.play()).resolves.toMatchObject({
+						action: "play",
+					});
+				} finally {
+					client.dispose();
+				}
+			}
+		} finally {
+			await dock.shutdown();
+			await server.close();
+		}
+	},
+	15_000,
+);
+
+test.each(["off", "native", "catalog", "typo", null])(
+	"%s artwork respects the request policy after refresh and track replacement",
+	async (mode) => {
+		const client = new FakeClient();
+		client.artworkResult = { type: "unavailable" };
+		let requests = 0;
+		const dock = setup(async () => client, {
+			artworkMode: mode,
+			fetch: async () => {
+				requests++;
+				return Response.json({ results: [] });
+			},
+		});
+		try {
+			await dock.start();
+			// Join the mock response body processing before the manual refresh.
+			const settled = () =>
+				new Promise<void>((resolve) => setImmediate(resolve));
+			await settled();
+			await dock.command("music-artwork");
+			await settled();
+			client.emitState(player("paused", "new-track"));
+			await settled();
+			await dock.command("music");
+			expect(client.calls).toEqual(["toggle"]);
+			expect(requests).toBe(mode === "catalog" ? 3 : 0);
+			expect(client.artworkCalls).toHaveLength(mode === "off" ? 0 : 3);
+			if (mode === "off")
+				expect(dock.overlays[0]?.component.render(30).join("")).not.toContain(
+					"no artwork",
+				);
+		} finally {
+			await dock.shutdown();
+		}
+	},
+);

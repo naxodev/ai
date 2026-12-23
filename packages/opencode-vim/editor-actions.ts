@@ -161,12 +161,11 @@ function advanceGraphemes(
   count: number,
   limit = text.length,
 ) {
+  if (offset >= limit || count <= 0) return offset
   let end = offset
-  for (const segment of graphemeSegments(text)) {
-    if (segment.index < offset) continue
-    if (count-- <= 0) break
-    end = Math.min(limit, segment.index + segment.segment.length)
-    if (end >= limit) break
+  for (const segment of graphemes.segment(text.slice(offset, limit))) {
+    end = offset + segment.index + segment.segment.length
+    if (--count === 0) break
   }
   return end
 }
@@ -177,10 +176,12 @@ function retreatGraphemes(
   count: number,
   limit = 0,
 ) {
-  const starts = graphemeSegments(text)
-    .map((segment) => segment.index)
-    .filter((index) => index < offset && index >= limit)
-  return starts[Math.max(0, starts.length - count)] ?? limit
+  if (offset <= limit || count <= 0) return offset
+  const segments = graphemes.segment(text.slice(limit, offset))
+  let position = offset - limit
+  while (count-- > 0 && position > 0)
+    position = segments.containing(position - 1)?.index ?? 0
+  return limit + position
 }
 
 function lastGraphemeStart(text: string) {
@@ -330,57 +331,70 @@ export function syncVisualState(
   return true
 }
 
+function graphemeColumn(text: string, offset: number) {
+  return graphemeSegments(text.slice(lineBounds(text, offset).start, offset))
+    .length
+}
+
 function visualShape(
   editor: VimEditor,
   range: { start: number; end: number },
   linewise: boolean,
 ): VisualShape {
-  const lastOffset = Math.max(range.start, range.end - 1)
-  const lastLineStart = lineBounds(editor.plainText, lastOffset).start
+  const text = editor.plainText
+  const selected = text.slice(range.start, range.end)
+  const lines = 1 + (selected.slice(0, -1).match(/\n/g)?.length ?? 0)
+  // Single-line edits only need the width. Computing the column would
+  // segment the whole line before the selection on every edit.
+  let endColumn = 0
+  if (lines > 1) {
+    const lastLineStart = lineBounds(text, range.end - 1).start
+    endColumn =
+      graphemeSegments(text.slice(lastLineStart, range.end)).length -
+      graphemeColumn(text, range.start)
+  }
   return {
-    graphemes: graphemeSegments(editor.plainText.slice(range.start, range.end))
-      .length,
-    lines: Math.max(
-      1,
-      rowAt(editor.plainText, Math.max(range.start, range.end - 1)) -
-        rowAt(editor.plainText, range.start) +
-        1,
-    ),
-    endColumn: graphemeSegments(
-      editor.plainText.slice(lastLineStart, range.end),
-    ).length,
+    graphemes: graphemeSegments(selected).length,
+    lines,
+    endColumn,
     linewise,
   }
 }
 
 function rangeForShape(editor: VimEditor, shape: VisualShape) {
+  const targetRow =
+    shape.lines > 1
+      ? rowAt(editor.plainText, editor.cursorOffset) + shape.lines - 1
+      : 0
+  if (shape.lines > 1 && targetRow >= editor.lineCount) return null
   if (shape.linewise)
     return lineRange(editor.plainText, editor.cursorOffset, shape.lines)
   if (shape.lines > 1) {
-    const targetStart = rowStart(
-      editor.plainText,
-      Math.min(
-        editor.lineCount - 1,
-        rowAt(editor.plainText, editor.cursorOffset) + shape.lines - 1,
-      ),
-    )
+    const targetStart = rowStart(editor.plainText, targetRow)
+    const column =
+      graphemeColumn(editor.plainText, editor.cursorOffset) + shape.endColumn
+    if (column <= 0) return null
     const targetEnd = lineBounds(editor.plainText, targetStart).end
     return {
       start: editor.cursorOffset,
-      end: advanceGraphemes(
-        editor.plainText,
-        targetStart,
-        shape.endColumn,
-        targetEnd,
-      ),
+      end: advanceGraphemes(editor.plainText, targetStart, column, targetEnd),
     }
   }
-  const end = advanceGraphemes(
-    editor.plainText,
-    editor.cursorOffset,
-    shape.graphemes,
-  )
-  return end > editor.cursorOffset ? { start: editor.cursorOffset, end } : null
+  const text = editor.plainText
+  const start = editor.cursorOffset
+  const { end } = lineBounds(text, start)
+  let remaining = shape.graphemes
+  let last = start
+  for (const segment of graphemes.segment(text.slice(start, end))) {
+    last = start + segment.index
+    if (--remaining === 0) return { start, end: last + segment.segment.length }
+  }
+  // Neovim permits the selection to end on the line break. If the original
+  // width would consume the next line, it moves to the last character only.
+  if (remaining === 1 && (start < end || end < text.length))
+    return { start, end: Math.min(text.length, end + 1) }
+  editor.cursorOffset = last
+  return null
 }
 
 function leaveVisual(effects: ActionEffects, insert = false) {
@@ -806,6 +820,56 @@ function quoteObjectRange(
   return { start: rangeStart, end: rangeEnd }
 }
 
+// Scan from the start to distinguish opening markers from closing markers.
+// A longer fence can contain literal examples of shorter fences.
+function fenceRange(
+  text: string,
+  offset: number,
+  around: boolean,
+): TextRange | null {
+  let open: { marker: string; start: number; body: number } | undefined
+  let start = 0
+  while (start < text.length) {
+    const newline = text.indexOf("\n", start)
+    const end = newline < 0 ? text.length : newline
+    const line = text.slice(start, text[end - 1] === "\r" ? end - 1 : end)
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    const run = marker?.[1]
+    const info = marker?.[2] ?? ""
+    if (run) {
+      if (!open) {
+        if (run[0] !== "`" || !info.includes("`"))
+          open = { marker: run, start, body: end + 1 }
+      } else if (
+        run[0] === open.marker[0] &&
+        run.length >= open.marker.length &&
+        !info.trim()
+      ) {
+        if (offset >= open.start && offset <= end) {
+          if (around)
+            return {
+              start: open.start,
+              end: Math.min(text.length, end + 1),
+              linewise: true,
+            }
+          // Preserve the newline that separates the body from the closing marker.
+          return {
+            start: open.body,
+            end: Math.max(
+              open.body,
+              start - (text[start - 2] === "\r" ? 2 : 1),
+            ),
+          }
+        }
+        open = undefined
+      }
+    }
+    if (!open && end >= offset) return null
+    start = end + 1
+  }
+  return null
+}
+
 function textObjectRange(
   text: string,
   offset: number,
@@ -813,6 +877,8 @@ function textObjectRange(
   around: boolean,
   count: number,
 ) {
+  if (object === "fence")
+    return count === 1 ? fenceRange(text, offset, around) : null
   if (object === "word") return wordObjectRange(text, offset, around, count)
   if (object === "paren")
     return delimiterObjectRange(text, offset, "(", ")", around, count)
@@ -876,11 +942,10 @@ function move(
     else editor.cursorOffset = target
   }
   if (key === "$") {
-    const row = Math.min(
-      rowAt(editor.plainText, editor.cursorOffset) + count - 1,
-      editor.lineCount - 1,
-    )
-    const bounds = lineBounds(editor.plainText, rowStart(editor.plainText, row))
+    const text = editor.plainText
+    let bounds = lineBounds(text, editor.cursorOffset)
+    for (let n = 1; n < count && bounds.end < text.length; n++)
+      bounds = lineBounds(text, bounds.end + 1)
     const target = retreatGraphemes(
       editor.plainText,
       bounds.end,
@@ -988,7 +1053,7 @@ function applyLineRange(
   if (operator === "change") {
     const end =
       selected.endsWith("\n") && missingLineTerminators === 0
-        ? range.end - 1
+        ? range.end - (selected.endsWith("\r\n") ? 2 : 1)
         : range.end
     replaceRange(editor, range.start, end, "", range.start)
     return
@@ -999,7 +1064,7 @@ function applyLineRange(
     start > 0 &&
     !selected.endsWith("\n")
   )
-    start--
+    start -= editor.plainText.slice(start - 2, start) === "\r\n" ? 2 : 1
   replaceRange(editor, start, range.end, "", start)
   editor.cursorOffset = firstNonblank(editor.plainText, editor.cursorOffset)
 }
@@ -1354,6 +1419,8 @@ function repeatableAction(action: VimAction) {
 
 function withRepeatCount(action: VimAction, count?: number): VimAction {
   if (!count || !("count" in action)) return { ...action }
+  if (action.type === "operator-motion" && action.key === "G")
+    return { ...action, key: "gg", count }
   return { ...action, count } as VimAction
 }
 
@@ -1549,7 +1616,27 @@ export function runActions(
         action.around,
         action.count,
       )
+      if (
+        action.object === "fence" &&
+        !action.operator &&
+        (!range || range.start === range.end)
+      ) {
+        editor.clearSelection()
+        leaveVisual(effects)
+        continue
+      }
       if (range && action.operator) {
+        if (
+          action.object === "fence" &&
+          action.operator === "change" &&
+          range.start === range.end &&
+          editor.plainText[range.start] !== "\n" &&
+          !editor.plainText.startsWith("\r\n", range.start)
+        ) {
+          const newline =
+            editor.plainText[range.start - 2] === "\r" ? "\r\n" : "\n"
+          replaceRange(editor, range.start, range.end, newline, range.start)
+        }
         const applied = range.linewise
           ? (applyLineRange(
               editor,
@@ -1601,10 +1688,12 @@ export function runActions(
         const active = reversed
           ? retreatGraphemes(editor.plainText, range.start, 1)
           : end
-        renderVisualEndpoints(editor, "character", anchor, active)
+        const kind =
+          action.object === "fence" && action.around ? "line" : "character"
+        renderVisualEndpoints(editor, kind, anchor, active)
         effects.transitionRuntime((next) => {
           if (!next.visual) return
-          next.visual.kind = "character"
+          next.visual.kind = kind
           next.visual.anchor = anchor
           next.visual.active = active
         })
@@ -1815,13 +1904,7 @@ export function runActions(
         if (!action.preserveRegister) setRegister(replaced, linewise)
         successfulChange = true
         leaveVisual(effects)
-        semanticVisualAction = {
-          type: "visual-operator",
-          operator: "delete",
-          linewise: shape.linewise,
-          shape,
-          preserveRegister: action.preserveRegister,
-        }
+        semanticVisualAction = { ...action, shape }
       }
     }
     if (action.type === "visual-replace" || action.type === "visual-case") {
@@ -1958,17 +2041,11 @@ export function runActions(
                   ) + 1,
               }
             : measuredShape
-        const undoCursor = action.linewise
-          ? shape.lines === 1
-            ? lineBounds(editor.plainText, selection.start).start
-            : (runtime.visual?.anchor ?? selection.start) >
-                (runtime.visual?.active ?? selection.start)
-              ? (runtime.visual?.anchor ?? selection.start)
-              : firstNonblank(
-                  editor.plainText,
-                  runtime.visual?.active ?? selection.end,
-                )
-          : selection.start
+        const undoCursor = runtime.visual?.anchor ?? selection.start
+        // C and S expand the first change to lines. Dot reuses the original
+        // selection, including its characterwise or linewise mode.
+        const repeatLinewise =
+          action.shape?.linewise ?? runtime.visual?.kind === "line"
         if (action.linewise)
           selection = lineRange(editor.plainText, selection.start, shape.lines)
         if (!action.shape && action.operator !== "yank")
@@ -1983,7 +2060,13 @@ export function runActions(
               ...before,
               cursor: undoCursor,
             },
-            actions: [{ ...action, shape }],
+            actions: [
+              {
+                ...action,
+                linewise: repeatLinewise,
+                shape: { ...shape, linewise: repeatLinewise },
+              },
+            ],
             baseline: before,
           }
         if (action.linewise) {

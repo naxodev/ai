@@ -19,7 +19,11 @@ import {
   type MusicChangeEvent,
   type PlayerState,
 } from "../types.ts"
-import { mergePlayer } from "../reconcile.ts"
+import {
+  mergePlayer,
+  sameTrackIdentity,
+  retainTrackIdentity,
+} from "../reconcile.ts"
 import { MusicSessionConfig } from "./config.ts"
 import { encodeFrame, LEGACY_MAX_FRAME_BYTES } from "./framing.ts"
 import { decodeArtworkResult, decodeServerFrame } from "./protocol.ts"
@@ -36,12 +40,17 @@ import { ProviderError, SessionProvider } from "./provider.ts"
 export type CommandResult = { readonly action: TransportAction }
 type CommandCode = Extract<
   ProtocolErrorCode,
-  "SERVER_BUSY" | "DISPOSED" | "PROVIDER_FAILURE" | "INDETERMINATE_COMMAND"
+  | "SERVER_BUSY"
+  | "DISPOSED"
+  | "PROVIDER_FAILURE"
+  | "INDETERMINATE_COMMAND"
+  | "INVALID_SEEK"
 >
 export class SessionCommandError extends Schema.TaggedError<SessionCommandError>()(
   "MusicSession.CommandError",
   {
     code: Schema.Literals([
+      "INVALID_SEEK",
       "SERVER_BUSY",
       "DISPOSED",
       "PROVIDER_FAILURE",
@@ -127,11 +136,41 @@ type ArtworkAdmission =
       readonly deferred: Deferred.Deferred<ArtworkResult, ProviderError>
     }
   | { readonly type: "busy" }
+// Playback revisions also change for progress and metadata. A seek belongs to
+// one uninterrupted recording, even if the same song is played again.
+type PlaybackState = RevisionedState & {
+  readonly recordingSince: number
+  readonly recording: PlayerState["track"]
+  readonly awaitingNavigation: boolean
+}
+const publicSnapshot = ({
+  daemonInstanceId,
+  revision,
+  state,
+}: PlaybackState): RevisionedState => ({ daemonInstanceId, revision, state })
+function sameRecording(
+  left: PlayerState["track"],
+  right: PlayerState["track"],
+) {
+  return left && right ? sameTrackIdentity(left, right) : left === right
+}
 type Job = {
+  readonly seekTrack?: PlayerState["track"]
+  readonly seekVersion?: number
   readonly action: TransportAction
   readonly positionMs?: number
   readonly result: Deferred.Deferred<CommandResult, SessionCommandError>
 }
+function matchesSeek(job: Job, current: PlaybackState) {
+  return (
+    !current.awaitingNavigation &&
+    job.seekVersion === current.recordingSince &&
+    !!job.seekTrack &&
+    !!current.recording &&
+    sameTrackIdentity(job.seekTrack, current.recording)
+  )
+}
+
 const instanceId = () => `music-session-${Math.random().toString(36).slice(2)}`
 
 const samePlayerState = (left: PlayerState, right: PlayerState) =>
@@ -167,6 +206,7 @@ export class MusicSessionCoordinator extends Context.Service<
     readonly submit: (
       action: TransportAction,
       positionMs?: number,
+      observedRevision?: number,
     ) => Effect.Effect<CommandResult, SessionCommandError>
   }
 >()("@naxodev/music-core/MusicSessionCoordinator") {}
@@ -189,7 +229,10 @@ export const layer = Layer.effect(
       observationRevision: 0,
       commandWorkerFailed: false,
     })
-    const stateRef = yield* SubscriptionRef.make<RevisionedState>({
+    const stateRef = yield* SubscriptionRef.make<PlaybackState>({
+      recordingSince: 0,
+      recording: null,
+      awaitingNavigation: false,
       daemonInstanceId,
       revision: 0,
       state: emptyPlayer(),
@@ -295,11 +338,19 @@ export const layer = Layer.effect(
           previous.revision !== expectedRevision
         )
           return ["stale" as const, previous]
-        const next = merge ? mergePlayer(previous.state, state) : state
+        const next =
+          merge && !previous.awaitingNavigation
+            ? mergePlayer(previous.state, state)
+            : state
         // Polling commonly returns the authoritative state unchanged. Such a
         // sample is not an authority transition and must not churn revisions
         // or continually replace an otherwise valid deadline.
-        if (!next || (merge && samePlayerState(next, previous.state)))
+        if (
+          !next ||
+          (merge &&
+            !previous.awaitingNavigation &&
+            samePlayerState(next, previous.state))
+        )
           return ["unchanged" as const, previous]
         const candidate = {
           daemonInstanceId,
@@ -326,7 +377,24 @@ export const layer = Layer.effect(
           Math.min(config.maxFrameBytes, LEGACY_MAX_FRAME_BYTES)
         )
           return ["too-large" as const, previous]
-        return ["accepted" as const, snapshot]
+        return [
+          "accepted" as const,
+          {
+            ...snapshot,
+            recordingSince:
+              !previous.awaitingNavigation &&
+              sameRecording(previous.recording, next.track)
+                ? previous.recordingSince
+                : snapshot.revision,
+            recording: next.track
+              ? retainTrackIdentity(
+                  previous.awaitingNavigation ? null : previous.recording,
+                  next.track,
+                )
+              : null,
+            awaitingNavigation: false,
+          },
+        ]
       })
       if (outcome === "invalid") yield* degrade("provider state is invalid")
       if (outcome === "too-large")
@@ -338,11 +406,18 @@ export const layer = Layer.effect(
     })
     const advanceAuthority = Effect.fn(
       "MusicSession.Coordinator.advanceAuthority",
-    )(function* () {
-      yield* SubscriptionRef.update(stateRef, (previous) => ({
-        ...previous,
-        revision: previous.revision + 1,
-      }))
+    )(function* (before: number) {
+      yield* SubscriptionRef.update(stateRef, (previous) => {
+        const awaitingNavigation = previous.recordingSince === before
+        return {
+          ...previous,
+          revision: previous.revision + 1,
+          recordingSince: awaitingNavigation
+            ? previous.revision + 1
+            : previous.recordingSince,
+          awaitingNavigation,
+        }
+      })
       yield* restartPoll()
     })
 
@@ -497,6 +572,18 @@ export const layer = Layer.effect(
           active: job,
         }))
         const snapshot = yield* SubscriptionRef.get(stateRef)
+        if (job.action === "seek" && !matchesSeek(job, snapshot)) {
+          yield* Deferred.fail(
+            job.result,
+            commandError(
+              "INVALID_SEEK",
+              "seek",
+              "The recording changed before the seek could run.",
+            ),
+          )
+          yield* removePending(job)
+          return
+        }
         const action =
           job.action === "toggle"
             ? snapshot.state.is_playing
@@ -532,7 +619,7 @@ export const layer = Layer.effect(
           yield* SubscriptionRef.modify(stateRef, (current) => [
             true,
             {
-              daemonInstanceId,
+              ...current,
               revision: current.revision + 1,
               state: {
                 ...current.state,
@@ -543,12 +630,13 @@ export const layer = Layer.effect(
           ])
         if (action === "seek")
           yield* SubscriptionRef.modify(stateRef, (current) => {
+            if (!matchesSeek(job, current)) return [false, current]
             const requested = Math.max(0, job.positionMs ?? 0)
             const duration = current.state.track?.duration_ms
             return [
               true,
               {
-                daemonInstanceId,
+                ...current,
                 revision: current.revision + 1,
                 state: {
                   ...current.state,
@@ -566,7 +654,7 @@ export const layer = Layer.effect(
         // Navigation has no safe optimistic replacement state, but it is still
         // authoritative provider work: a pre-navigation sample must not win.
         if (action === "next" || action === "previous")
-          yield* advanceAuthority()
+          yield* advanceAuthority(snapshot.recordingSince)
         yield* Deferred.succeed(job.result, { action: job.action })
         yield* removePending(job)
         yield* reconcile(action)
@@ -786,12 +874,37 @@ export const layer = Layer.effect(
     const submit = Effect.fn("MusicSession.Coordinator.submit")(function* (
       action: TransportAction,
       positionMs?: number,
+      observedRevision?: number,
     ) {
       const result = yield* Deferred.make<CommandResult, SessionCommandError>()
-      const job: Job =
-        positionMs === undefined
-          ? { action, result }
-          : { action, positionMs, result }
+      const playback =
+        action === "seek" ? yield* SubscriptionRef.get(stateRef) : undefined
+      if (
+        playback &&
+        (!playback.recording ||
+          playback.awaitingNavigation ||
+          (observedRevision !== undefined &&
+            (observedRevision < playback.recordingSince ||
+              observedRevision > playback.revision)))
+      )
+        return yield* Effect.fail(
+          commandError(
+            "INVALID_SEEK",
+            "seek",
+            "No matching recording is available.",
+          ),
+        )
+      const job: Job = {
+        action,
+        result,
+        ...(positionMs === undefined ? {} : { positionMs }),
+        ...(playback
+          ? {
+              seekTrack: playback.recording,
+              seekVersion: playback.recordingSince,
+            }
+          : {}),
+      }
       // Register before offering. Scope closure can therefore settle this
       // caller even if it races queue shutdown or a fast worker completion.
       // Admission and lifecycle enrollment share the explicit command bound:
@@ -848,8 +961,11 @@ export const layer = Layer.effect(
             left.message === right.message,
         ),
       ),
-      states: SubscriptionRef.changes(stateRef),
-      current: () => SubscriptionRef.get(stateRef),
+      states: SubscriptionRef.changes(stateRef).pipe(
+        Stream.map(publicSnapshot),
+      ),
+      current: () =>
+        SubscriptionRef.get(stateRef).pipe(Effect.map(publicSnapshot)),
       artwork,
       submit,
     })

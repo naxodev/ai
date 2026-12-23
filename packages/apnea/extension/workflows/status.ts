@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect"
-import { LEGAL_TOOLS, nextAfter } from "../domain/state-machine.ts"
+import { guidedResult, publicState } from "./next.ts"
 import type { AppError } from "../errors.ts"
 import { ok, type ToolResult } from "../result.ts"
 import { Config } from "../services/config.ts"
@@ -32,14 +32,14 @@ export const statusWorkflow = (
       : { config_error: cfgR.failure.message }
 
     const vcs = yield* vcsSvc.detect(root)
-    return ok(
+    return guidedResult(
+      state,
       `step=${state.step} phase=${state.phase_index}`,
       {
-        state,
-        legal_tools: LEGAL_TOOLS[state.step],
+        state: publicState(state),
         config: cfgSummary,
         dirty: vcs ? yield* vcsSvc.isDirty(root, vcs) : null,
       },
-      nextAfter(state.step),
+      Result.isSuccess(cfgR) ? cfgR.success.review_round_cap : null,
     )
   })

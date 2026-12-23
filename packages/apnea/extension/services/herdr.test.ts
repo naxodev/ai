@@ -159,6 +159,28 @@ describe("Herdr process boundary", () => {
     }
   })
 
+  test("a failed pane input cannot expose the role command or echoed credentials", async () => {
+    const service: ProcessService = {
+      runRaw: () => Effect.die("unexpected"),
+      run: () =>
+        Effect.succeed({
+          exitCode: 0,
+          stdout: "invalid test-secret",
+          stderr: "",
+        }),
+    }
+    const result = await Effect.runPromise(
+      Effect.result(
+        herdrCli(service, ["pane", "run", "123", "app test-secret"], {
+          mutation: true,
+        }),
+      ),
+    )
+    if (Result.isSuccess(result)) throw new Error("expected malformed reply")
+    expect(result.failure.message).toContain("malformed JSON")
+    expect(result.failure.message).not.toContain("test-secret")
+    expect(result.failure.command).not.toContain("test-secret")
+  })
   test("reports mutation timeout as unknown delivery", async () => {
     const processService: ProcessService = {
       runRaw: () => Effect.die("unexpected raw command"),

@@ -1220,3 +1220,75 @@ describe("session media facade", () => {
     )
   })
 })
+
+describe("artwork privacy", () => {
+  test.each(["off", "native", "catalog"] as const)(
+    "%s controls replay, manual refresh and track changes without affecting playback",
+    async (mode) => {
+      let requests = 0
+      const network = async () => {
+        requests++
+        return Response.json({ results: [] })
+      }
+      const client = new FakeClient()
+      client.state = state("privacy-" + mode)
+      const media = createSessionSystemMedia({
+        createClient: async () => client,
+        artworkMode: mode,
+        fetch: network,
+      })
+      const completions: Array<() => void> = []
+      media.subscribePresentation(() => completions.shift()?.())
+      async function settle(start: () => Promise<unknown> | void) {
+        const completed = Promise.withResolvers<void>()
+        if (mode !== "off") completions.push(() => completed.resolve())
+        await start()
+        if (mode !== "off") await completed.promise
+      }
+      try {
+        await settle(() => media.player())
+        await settle(() => media.refreshArtwork())
+        await settle(() => client.emitState(state("replacement-" + mode, 2)))
+        await media.next()
+        expect(client.calls).toEqual(["next"])
+        expect(client.artworkCalls).toHaveLength(mode === "off" ? 0 : 3)
+        expect(requests).toBe(mode === "catalog" ? 3 : 0)
+      } finally {
+        await media.dispose()
+      }
+    },
+  )
+  test("a local-only session cannot reuse a catalog result from another view", async () => {
+    const client = new FakeClient()
+    client.state = state("policy-bound-cache")
+    const catalog = createSessionSystemMedia({
+      createClient: async () => client,
+      artworkMode: "catalog",
+      resolveArtworkDetails: async () => ({
+        artwork: {
+          id: "remote",
+          png_base64: "cover",
+          cells: [],
+          accent: "#fff",
+        },
+        duration_ms: 180_000,
+      }),
+    })
+    const local = new FakeClient()
+    local.state = client.state
+    const offline = createSessionSystemMedia({
+      createClient: async () => local,
+      artworkMode: "native",
+    })
+    try {
+      const complete = Promise.withResolvers<void>()
+      catalog.subscribePresentation(() => complete.resolve())
+      await catalog.player()
+      await complete.promise
+      expect((await catalog.player())?.track?.artwork?.id).toBe("remote")
+      expect((await offline.player())?.track?.artwork).toBeNull()
+    } finally {
+      await Promise.all([offline.dispose(), catalog.dispose()])
+    }
+  })
+})

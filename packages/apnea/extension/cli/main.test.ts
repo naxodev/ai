@@ -178,6 +178,9 @@ describe("buildParams: every registry verb is routed, not defaulted", () => {
   // one `case` in `buildParams` and the matching test below turns red.)
   const VALID_ARGV: Record<string, string[]> = {
     abandon: [],
+    finish: [],
+    history: [],
+    doctor: [],
     setup: [],
     start: ["fix", "the", "bug"],
     dispatch: [DISPATCH_KINDS[0]],

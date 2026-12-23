@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Fiber, Layer, Result } from "effect"
 import { TestClock } from "effect/testing"
-import type { DispatchKind } from "../domain/state-machine.ts"
+import { nextAfter, type DispatchKind } from "../domain/state-machine.ts"
 import { statePath } from "../domain/paths.ts"
 import type { ApneaConfig, RunState } from "../domain/types.ts"
 import { HerdrError, toToolResult } from "../errors.ts"
@@ -14,7 +14,7 @@ import { itEffect } from "../test/it-effect.ts"
 import { RunStoreLive } from "../services/run-store.ts"
 import { Herdr } from "../services/herdr.ts"
 import { PERSISTED_INPUT_MAX_BYTES } from "../services/file-system.ts"
-import { briefFiles } from "../test/briefs.ts"
+import { briefFiles, planFixture, reviewedPlan } from "../test/briefs.ts"
 import { dispatchWorkflow } from "./dispatch.ts"
 import {
   DEFAULT_BUDGET_MS,
@@ -64,6 +64,9 @@ function seedFs(state: RunState, files: Record<string, string> = {}) {
   return makeFakeFileSystem({
     [statePath(ROOT)]: `${JSON.stringify(state, null, 2)}\n`,
     ...briefFiles("/pkg"),
+    ...(state.plan_review_input
+      ? { [ROOT + "/" + planFixture.path]: planFixture.text }
+      : {}),
     ...files,
   })
 }
@@ -236,6 +239,43 @@ function harness(
 }
 
 describe("waitWorkflow (fake layers + TestClock)", () => {
+  itEffect(
+    "a header-only file cannot mask a worker that exited before writing its result",
+    () => {
+      const artifact = ".apnea/artifacts/plan.md"
+      const fs = seedFs(
+        baseState({
+          pending_artifact: artifact,
+          pending_role: "planner",
+          pending_pane_id: "pane-1",
+          pending_started_at: 0,
+          pending_deadline_ms: 900_000,
+        }),
+        {
+          [`${ROOT}/${artifact}`]: "---\nstatus: done\n---\n",
+        },
+      )
+      const { layer } = layerOf(fs, {
+        herdr: {
+          enabled: true,
+          pane: () => ({ ok: true, agent_status: "idle" }),
+          foreground: ["zsh"],
+        },
+      })
+      return Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          waitWorkflow({ poll_ms: 1000 }, ROOT),
+        )
+        yield* TestClock.adjust(90_000)
+        const result = yield* Effect.result(Fiber.join(fiber))
+        expect(expectFailure(result, "HerdrError").message).toContain(
+          "harness exited",
+        )
+        expect(savedState(fs).pending_artifact).toBe(artifact)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
   itEffect("oversized wait artifact fails as ArtifactInvalid", () => {
     const artifact = ".apnea/artifacts/plan.md"
     const state = baseState({
@@ -263,6 +303,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
     () => {
       const state = baseState({
         step: "plan_review",
+        plan_review_input: reviewedPlan,
         pending_artifact: ".apnea/artifacts/plan-review/round-1.md",
         pending_role: "reviewer",
       })
@@ -339,7 +380,8 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         const result = yield* waitWorkflow({}, ROOT)
         expect(result.data?.step).toBe("phase_packaging")
         expect(result.data?.rework).toBe("phase_package")
-        expect(result.legal_next).toEqual(["dispatch_role", "workflow_wait"])
+        expect(result.legal_next).toEqual(["dispatch_role"])
+        expect(result.data?.next_args).toEqual({ kind: "phase_package" })
         const saved = savedState(fakeFs)
         expect(saved.required_rework).toBe("phase_package")
         expect(saved.current_phase_package).toBe(pkg)
@@ -422,6 +464,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
     const fsFake = seedFs(
       baseState({
         step: "plan_review",
+        plan_review_input: reviewedPlan,
         pending_artifact: review,
         pending_role: "reviewer",
       }),
@@ -463,6 +506,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
     const fsFake = seedFs(
       baseState({
         step: "plan_review",
+        plan_review_input: reviewedPlan,
         pending_artifact: review,
         pending_role: "reviewer",
         required_rework: "plan",
@@ -571,7 +615,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
   )
 
   itEffect(
-    "new and reused regular panes reporting done fail immediately with best-effort output — terminal exit is a broken role/artifact contract, not an idle stall",
+    "new and reused regular panes report an exit without leaking the private transcript",
     () => {
       const artifact = ".apnea/artifacts/plan.md"
       const cases = [
@@ -623,9 +667,13 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
               last_agent_status: "done",
               transcript_command:
                 "herdr pane read pane-1 --source recent-unwrapped --lines 80 --format text",
-              pane_output: testCase.paneOutput,
             })
-            expect(t.herdr.paneReads).toEqual(["pane-1"])
+            expect(error.details).not.toHaveProperty("pane_output")
+            expect(t.herdr.paneReads).toEqual([])
+            expect(nextAfter(t.state()).next).toBeUndefined()
+            expect(nextAfter(t.state()).human_next).toContain(
+              "apnea dispatch plan --redeliver",
+            )
             expect(t.herdr.paneRuns).toHaveLength(0)
             expect(t.state().pending_final_grace).toBe(false)
           }).pipe(Effect.provide(t.layer))
@@ -685,6 +733,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         step: "coding",
         pending_artifact: ".apnea/artifacts/phase-01/round-1/coder-result.md",
         pending_role: "coder",
+        pending_delivery: "interactive",
         pending_pane_id: "pane-1",
       })
       const fsFake = seedFs(state)
@@ -703,6 +752,9 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         const result = yield* Effect.result(Fiber.join(fiber))
         const e = expectFailure(result, "HerdrError")
         expect(e.message).toContain("pane gone")
+        expect(nextAfter(savedState(fakeFs)).human_next).toContain(
+          "apnea dispatch code --redeliver",
+        )
         expect(savedState(fakeFs).step).toBe("coding")
       }).pipe(Effect.provide(layer))
     },
@@ -715,6 +767,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         step: "coding",
         pending_artifact: ".apnea/artifacts/phase-01/round-1/coder-result.md",
         pending_role: "coder",
+        pending_delivery: "interactive",
         pending_pane_id: "pane-1",
       })
       const fsFake = seedFs(state)
@@ -734,6 +787,9 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         const e = expectFailure(result, "HerdrError")
         expect(e.message).toContain("harness exited")
         expect(e.details?.foreground).toEqual(["zsh"])
+        expect(nextAfter(savedState(fsFake)).human_next).toContain(
+          "apnea dispatch code --redeliver",
+        )
       }).pipe(Effect.provide(layer))
     },
   )
@@ -1117,6 +1173,96 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
   )
 
   itEffect(
+    "a second exhausted review check preserves the artifact and asks for a longer local budget",
+    () => {
+      const review = ".apnea/artifacts/plan-review/round-1.md"
+      const fs = seedFs(
+        baseState({
+          step: "plan_review",
+          plan_review_input: reviewedPlan,
+          pending_artifact: review,
+          pending_role: "reviewer",
+          reviewer_tree_fingerprint: "reviewed",
+        }),
+        {
+          [`${ROOT}/${review}`]:
+            "---\nstatus: done\nverdict: APPROVED\n---\nReady.",
+        },
+      )
+      const { layer } = layerOf(fs, {
+        vcs: { treeCheck: Effect.sleep(130_000).pipe(Effect.as("reviewed")) },
+      })
+      return Effect.gen(function* () {
+        const run = (budget_ms: number) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(
+              Effect.result(waitWorkflow({ budget_ms }, ROOT)),
+            )
+            yield* TestClock.adjust(budget_ms)
+            return yield* Fiber.join(fiber)
+          })
+        const first = yield* run(DEFAULT_BUDGET_MS)
+        if (Result.isFailure(first)) throw first.failure
+        expect(first.success.data?.next).toBe("workflow_wait")
+        const second = yield* run(DEFAULT_BUDGET_MS)
+        expect(expectFailure(second, "GateRefused").gate).toBe("review_budget")
+        expect(nextAfter(savedState(fs)).human_next).toContain(
+          "apnea wait --budget=",
+        )
+        expect(savedState(fs).pending_artifact).toBe(review)
+        const final = yield* run(180_000)
+        if (Result.isFailure(final)) throw final.failure
+        expect(final.success.data?.step).toBe("phase_packaging")
+        expect(savedState(fs).pending_recovery).toBeUndefined()
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  itEffect(
+    "a slow review check yields a resumable wait before the host kills the call",
+    () => {
+      const review = ".apnea/artifacts/plan-review/round-1.md"
+      const fs = seedFs(
+        baseState({
+          step: "plan_review",
+          plan_review_input: reviewedPlan,
+          pending_artifact: review,
+          pending_role: "reviewer",
+          reviewer_tree_fingerprint: "reviewed",
+        }),
+        {
+          [`${ROOT}/${review}`]:
+            "---\nstatus: done\nverdict: APPROVED\n---\nReady.",
+        },
+      )
+      let delay = 130_000
+      const { layer } = layerOf(fs, {
+        vcs: {
+          treeCheck: Effect.gen(function* () {
+            yield* Effect.sleep(delay)
+            return "reviewed"
+          }),
+        },
+      })
+      return Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(waitWorkflow({}, ROOT))
+        yield* TestClock.adjust(135_000)
+        const result = yield* Fiber.join(fiber)
+        expect(result.data).toMatchObject({
+          pending: true,
+          next: "workflow_wait",
+          elapsed_s: DEFAULT_BUDGET_MS / 1000,
+        })
+        expect(savedState(fs).pending_artifact).toBe(review)
+        delay = 1
+        const retry = yield* Effect.forkChild(waitWorkflow({}, ROOT))
+        yield* TestClock.adjust(10)
+        expect((yield* Fiber.join(retry)).data?.step).toBe("phase_packaging")
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  itEffect(
     "budget spent with deadline remaining reports pending, not timeout",
     () => {
       // Exit code 3 vs 1 depends on this distinction: "call wait again"
@@ -1128,6 +1274,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         expect(r.ok).toBe(true)
         expect(r.data?.pending).toBe(true)
         expect(r.legal_next).toEqual(["workflow_wait"])
+        expect(r.data?.next).toBe("workflow_wait")
       }).pipe(Effect.provide(t.layer))
     },
   )

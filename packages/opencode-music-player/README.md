@@ -18,6 +18,25 @@ The standard sidebar waveform is generated. It follows playback state and time, 
 
 ## Artwork
 
+Set `NAXODEV_MUSIC_ARTWORK` before starting OpenCode or set the plugin's `artwork` option in `cli.json`. The plugin option takes precedence.
+
+```json
+{
+  "plugins": [
+    {
+      "package": "@naxodev/opencode-music-player",
+      "options": { "artwork": "native" }
+    }
+  ]
+}
+```
+
+- `catalog` (default) tries native covers first. If needed, it sends artist, title and album to iTunes Search.
+- `native` keeps acquisition local. Missing covers show a placeholder. The player uses only the provider duration for seeking.
+- `off` skips both sources and hides the artwork area.
+
+An unknown value selects `native`. The setting applies to automatic requests and `/music-artwork`. Restart OpenCode after changing it.
+
 The player retains a completed cover when the same recording loses duration metadata or reports a duration within one second of the resolved value. Conflicting recording metadata starts a new acquisition. A catalog duration keeps the seek bar usable when the provider has no duration; this host-only fallback does not change daemon playback state. A valid provider duration takes priority.
 
 The daemon performs the bounded native `media-control get --now` read and validates the complete recording identity before and after the read. OpenCode uses those bytes when available, then keeps iTunes Search fallback, image downloads, conversion, cache/job ownership, and terminal rendering locally. Artwork failure never blocks playback state.
@@ -26,7 +45,9 @@ Catalog matching, bounded downloads, cancellation, and transient retries use the
 
 Run `/music-artwork`, or select **Music → Refresh artwork** in the command palette, to recover artwork for the current track after connectivity returns. Automatic recovery stops after three transient attempts. A settled mismatch does not retry on playback snapshots. Refresh starts a new bounded attempt set; repeated refreshes while a job is active share that job. This action does not change playback.
 
-Ghostty and other terminals with Kitty graphics support display the cover as a native image. Other terminals receive a true-color half-block rendering of the same cover.
+Ghostty and other terminals with Kitty graphics support display the cover as a native image. The 24-column, 12-row sidebar uses a PNG up to 480 px on its longer side. The player requests 600 px catalog images and preserves smaller source dimensions. If the converted PNG exceeds 1 MB, the player retries at 300 px when possible.
+
+If the renderer cannot send native graphics, the player shows a true-color half-block preview. This preview has at most 24 × 24 color samples.
 
 Terminal multiplexers must pass Kitty graphics through to use native images. The player uses the half-block rendering when the host does not expose that support.
 

@@ -7,6 +7,7 @@ import {
   createClipboardWriter,
   isClipboardOption,
 } from "./clipboard.ts"
+import { promptEditor } from "./opentui-editor.ts"
 import { openExDialog } from "./ex-command.ts"
 import {
   beginInsertSession,
@@ -74,7 +75,7 @@ function VimHost(props: {
     const insert = activeInsert
     activeInsert = undefined
     if (insert && !insert.editor.isDestroyed)
-      finalizeInsertSession(insert.editor, insert.history)
+      finalizeInsertSession(promptEditor(insert.editor), insert.history)
   }
   const historyFor = (editor: EditBufferRenderable) => {
     let history = histories.get(editor)
@@ -89,7 +90,7 @@ function VimHost(props: {
       finalizeActiveInsert()
       activeInsert = { editor, history: historyFor(editor) }
     }
-    beginInsertSession(editor, activeInsert.history)
+    beginInsertSession(promptEditor(editor), activeInsert.history)
     return activeInsert.history
   }
   const updateIndicator = () => {
@@ -110,7 +111,7 @@ function VimHost(props: {
     focusedEditor = editor
     if (
       syncVisualState(
-        editor,
+        promptEditor(editor),
         props.runtime,
         {
           dispatch() {},
@@ -172,22 +173,31 @@ function VimHost(props: {
           (action.key !== "j" && action.key !== "k"),
       )
     }
-    runActions(editor, actions, register, props.runtime, history, {
-      dispatch: (id) => queueMicrotask(() => props.context.keymap.dispatch(id)),
-      openEx: () => {
-        const generation = props.generation()
-        const isLive = () => props.generation() === generation
-        void openExDialog(props.context, isLive).catch((error: unknown) => {
-          if (!isLive()) return
-          const message = error instanceof Error ? error.message : String(error)
-          void props.context.ui.dialog
-            .alert({ title: "EX command", message })
-            .catch(() => {})
-        })
+    runActions(
+      promptEditor(editor),
+      actions,
+      register,
+      props.runtime,
+      history,
+      {
+        dispatch: (id) =>
+          queueMicrotask(() => props.context.keymap.dispatch(id)),
+        openEx: () => {
+          const generation = props.generation()
+          const isLive = () => props.generation() === generation
+          void openExDialog(props.context, isLive).catch((error: unknown) => {
+            if (!isLive()) return
+            const message =
+              error instanceof Error ? error.message : String(error)
+            void props.context.ui.dialog
+              .alert({ title: "EX command", message })
+              .catch(() => {})
+          })
+        },
+        writeClipboard: props.writeClipboard,
+        transitionRuntime: props.setRuntime,
       },
-      writeClipboard: props.writeClipboard,
-      transitionRuntime: props.setRuntime,
-    })
+    )
     setMode(props.runtime.mode)
     updateIndicator()
     syncCursor()
@@ -225,7 +235,7 @@ function VimHost(props: {
             run: () => {
               const editor = target()
               if (!editor || editor.isDestroyed) return
-              insertHostText(editor, beginInsertFor(editor), text)
+              insertHostText(promptEditor(editor), beginInsertFor(editor), text)
             },
           },
         ]

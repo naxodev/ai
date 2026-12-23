@@ -46,6 +46,11 @@ export interface VcsService {
     root: string,
     vcs: VcsBackend,
   ) => Effect.Effect<string, VcsError>
+  /** Identity of the exact change that prepareCommit would select, including its base. */
+  readonly reviewFingerprint: (
+    root: string,
+    vcs: VcsBackend,
+  ) => Effect.Effect<string, VcsError>
   readonly ensureGitBranch: (
     root: string,
     slug: string,
@@ -74,6 +79,7 @@ export interface VcsService {
   readonly setBookmarkAtTerminus: (
     root: string,
     slug: string,
+    committedId: string,
   ) => Effect.Effect<void, VcsError>
   readonly runVerify: (
     root: string,
@@ -91,6 +97,25 @@ export class Vcs extends Context.Service<Vcs, VcsService>()("apnea/Vcs") {}
 export type PreparedCommit =
   | Omit<GitPendingCommit, "phase_index" | "no_remaining_phases" | "verify_log">
   | Omit<JjPendingCommit, "phase_index" | "no_remaining_phases" | "verify_log">
+
+type GitCandidate = Pick<
+  GitPendingCommit,
+  "backend" | "branch" | "parent_commit" | "tree_id"
+>
+type JjCandidate = Pick<
+  JjPendingCommit,
+  "backend" | "change_id" | "parents" | "content_fingerprint"
+>
+
+export function changeFingerprint(change: GitCandidate | JjCandidate): string {
+  return digest([
+    JSON.stringify(
+      change.backend === "git"
+        ? ["git", change.branch, change.parent_commit, change.tree_id]
+        : ["jj", change.change_id, change.parents, change.content_fingerprint],
+    ),
+  ])
+}
 
 /** The trailer line appended to every prepared commit message body. */
 export const TRANSACTION_TRAILER_PREFIX = "Apnea-Transaction:"
@@ -306,6 +331,15 @@ type FingerprintLimits = {
 export function fingerprintUntrackedFiles(
   root: string,
   files: readonly (string | Buffer)[],
+  limits?: FingerprintLimits,
+) {
+  return scanUntrackedFiles(root, files, "hash", limits)
+}
+
+function scanUntrackedFiles(
+  root: string,
+  files: readonly (string | Buffer)[],
+  mode: "hash" | "preflight",
   limits: FingerprintLimits = {
     maxBytes: UNTRACKED_FINGERPRINT_MAX_BYTES,
     timeoutMs: UNTRACKED_FINGERPRINT_TIMEOUT_MS,
@@ -394,6 +428,10 @@ export function fingerprintUntrackedFiles(
           })
         }
 
+        if (mode === "preflight") {
+          account(before.size)
+          continue
+        }
         let descriptor: number | undefined
         try {
           descriptor = openSync(
@@ -452,6 +490,25 @@ export function fingerprintUntrackedFiles(
   })
 }
 
+function gitUntrackedFiles(root: string, run: VcsRawCommandRunner) {
+  return requireRawCommand(
+    run(
+      "git",
+      [
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+        ...APNEA_ICASE_EXCLUDES,
+      ],
+      root,
+    ),
+    "git ls-files --others",
+  ).pipe(Effect.map((r) => splitNullBuffers(r.stdout)))
+}
+
 export function treeFingerprintWithCommand(
   root: string,
   vcs: VcsBackend,
@@ -488,17 +545,9 @@ export function treeFingerprintWithCommand(
       ),
       "git diff",
     )
-    const untracked = yield* requireRawCommand(
-      runRawCommand(
-        "git",
-        ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec],
-        root,
-      ),
-      "git ls-files --others",
-    )
     const untrackedFingerprint = yield* fingerprintUntrackedFiles(
       root,
-      splitNullBuffers(untracked.stdout),
+      yield* gitUntrackedFiles(root, runRawCommand),
     )
     if (
       staged.stdout.length === 0 &&
@@ -741,7 +790,7 @@ function gitCurrentBranchWithCommand(
 ): Effect.Effect<string | null, VcsError> {
   return runCommand("git", ["symbolic-ref", "-q", "HEAD"], root).pipe(
     Effect.flatMap((result) => {
-      if (result.ok) return Effect.succeed(result.stdout.trim())
+      if (result.ok) return Effect.succeed(result.stdout.replace(/\r?\n$/, ""))
       if (result.code === 1 && result.stdout.trim() === "") {
         return Effect.succeed(null)
       }
@@ -766,7 +815,20 @@ export function gitPrepareWithCommand(
   root: string,
   message: string,
   runCommand: VcsCommandRunner,
+  runRaw: VcsRawCommandRunner,
 ): Effect.Effect<PreparedCommit, VcsError> {
+  return Effect.gen(function* () {
+    const candidate = yield* gitCandidate(root, runCommand, runRaw)
+    const id = randomUUID()
+    return { ...candidate, id, message: withTransactionTrailer(message, id) }
+  })
+}
+
+function gitCandidate(
+  root: string,
+  runCommand: VcsCommandRunner,
+  runRaw: VcsRawCommandRunner,
+): Effect.Effect<GitCandidate, VcsError> {
   return Effect.gen(function* () {
     yield* rejectCaseFoldedApneaAlias(root)
     const trackedRuntime = yield* requireCommand(
@@ -799,6 +861,13 @@ export function gitPrepareWithCommand(
         command: "git symbolic-ref -q HEAD",
       })
     }
+    // Files can appear after review, including during verification. Check their
+    // sizes before git add can invoke clean filters or write blobs.
+    yield* scanUntrackedFiles(
+      root,
+      yield* gitUntrackedFiles(root, runRaw),
+      "preflight",
+    )
     const temporary = yield* Effect.acquireRelease(
       Effect.try({
         try: () => mkdtempSync(path.join(tmpdir(), "apnea-index-")),
@@ -848,7 +917,7 @@ export function gitPrepareWithCommand(
     const treeRuntime = yield* requireCommand(
       runCommand(
         "git",
-        ["ls-tree", "-r", "--name-only", "-z", tree.stdout.trim()],
+        ["ls-tree", "--name-only", "-z", tree.stdout.trim()],
         root,
       ),
       "git ls-tree isolated tree",
@@ -857,17 +926,14 @@ export function gitPrepareWithCommand(
       treeRuntime.stdout
         .split("\0")
         .filter(Boolean)
-        .some((file) => file.split("/", 1)[0]!.toLowerCase() === ".apnea")
+        .some((file) => file.toLowerCase() === ".apnea")
     ) {
       return yield* new VcsError({
         message: "refusing commit: written tree contains .apnea",
       })
     }
-    const id = randomUUID()
     return {
       backend: "git" as const,
-      id,
-      message: withTransactionTrailer(message, id),
       branch,
       parent_commit: head.stdout.trim(),
       tree_id: tree.stdout.trim(),
@@ -1153,17 +1219,155 @@ const JJ_DRIFT_RECOVERY_GUIDANCE =
   "Inspect `.apnea/state.json` (pending_commit) and `jj log -r @- --no-graph -T 'description ++ \"\\n\" ++ change_id'`. " +
   "Recovery requires clearing pending_commit manually; Apnea never clears it automatically because the prepared commit may have already landed, and clearing would let the same phase commit twice."
 
-/** Change id of a jj revision, empty when the revision is absent. */
-function jjChangeIdWithCommand(
+function jjParents(
   root: string,
   revision: string,
   runCommand: VcsCommandRunner,
-): Effect.Effect<CommandResult, VcsError> {
-  return runCommand(
-    "jj",
-    ["log", "-r", revision, "--no-graph", "-T", "change_id"],
-    root,
+) {
+  return requireCommand(
+    runCommand(
+      "jj",
+      [
+        "log",
+        "-r",
+        revision,
+        "--no-graph",
+        "-T",
+        'parents.map(|p| p.commit_id()).join(",")',
+      ],
+      root,
+    ),
+    "jj log parents",
+  ).pipe(Effect.map((result) => result.stdout.trim()))
+}
+
+const JJ_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+type JjRevision = { commitId: string; changeId: string }
+
+// Read the working copy and its parent in one operation. change_id identifies
+// a lineage, including divergent revisions; only commit_id names one snapshot.
+function jjWorkingCopy(root: string, run: VcsCommandRunner) {
+  return Effect.gen(function* () {
+    const template = String.raw`commit_id ++ " " ++ change_id ++ "\n" ++ parents.map(|p| p.commit_id() ++ " " ++ p.change_id()).join("\n")`
+    const log = yield* requireCommand(
+      run("jj", ["log", "-r", "@", "--no-graph", "-T", template], root),
+      "jj log -r @",
+    )
+    const rows = log.stdout.trim().split("\n")
+    if (rows.length !== 2)
+      return yield* new VcsError({
+        message:
+          "refusing commit: expected one working copy and a single parent",
+        command: "jj log -r @",
+      })
+    const parse = (line: string): JjRevision | undefined => {
+      const [commitId, changeId, ...extra] = line.split(" ")
+      if (
+        extra.length ||
+        !commitId ||
+        !JJ_COMMIT_ID.test(commitId) ||
+        !changeId ||
+        !/^[k-z]{32}$/.test(changeId)
+      )
+        return
+      return { commitId, changeId }
+    }
+    const at = parse(rows[0]!)
+    const parent = parse(rows[1]!)
+    if (!at || !parent)
+      return yield* new VcsError({
+        message:
+          "refusing commit: invalid jj commit or change identity in workspace ancestry",
+        command: "jj log -r @",
+      })
+    return { at, parent }
+  })
+}
+
+// Re-evaluate workspace membership in the same jj invocation as the mutation.
+// A concurrently rewritten or switched workspace cannot redirect the operation.
+function atJjPosition(position: "@" | "@-", id: string) {
+  return `(${position} & ${id})`
+}
+
+function jjRuntimeFiles(root: string, id: string, run: VcsCommandRunner) {
+  const args = ["file", "list", "-r", id, "--", JJ_APNEA_ICASE]
+  return Effect.map(
+    requireCommand(run("jj", args, root), `jj file list -r ${id}`),
+    (r) => r.stdout.trim(),
   )
+}
+
+function jjCandidate(
+  root: string,
+  run: VcsCommandRunner,
+): Effect.Effect<JjCandidate, VcsError> {
+  return Effect.gen(function* () {
+    const { at, parent } = yield* jjWorkingCopy(root, run)
+    return {
+      backend: "jj" as const,
+      change_id: at.changeId,
+      parents: parent.commitId,
+      content_fingerprint: yield* jjRevisionFingerprintWithCommand(
+        root,
+        at.commitId,
+        run,
+      ),
+    }
+  })
+}
+
+function verifyJjTarget(
+  root: string,
+  revision: JjRevision,
+  pending: Pick<
+    JjPendingCommit,
+    "id" | "change_id" | "content_fingerprint" | "parents"
+  >,
+  run: VcsCommandRunner,
+) {
+  return Effect.gen(function* () {
+    if (revision.changeId !== pending.change_id)
+      return yield* new VcsError({
+        message: `refusing commit: expected prepared jj change ${pending.change_id}, found ${revision.changeId}. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
+      })
+    if (
+      pending.parents &&
+      (yield* jjParents(root, revision.commitId, run)) !== pending.parents
+    )
+      return yield* new VcsError({
+        message: "refusing commit: prepared jj change has different parents",
+      })
+    const description = yield* requireCommand(
+      run(
+        "jj",
+        ["log", "-r", revision.commitId, "--no-graph", "-T", "description"],
+        root,
+      ),
+      `jj log -r ${revision.commitId} description`,
+    )
+    if (
+      !description.stdout
+        .split(/\r?\n/)
+        .includes(`${TRANSACTION_TRAILER_PREFIX} ${pending.id}`)
+    )
+      return yield* new VcsError({
+        message: `refusing commit: jj revision ${revision.commitId} lacks this transaction's marker`,
+      })
+    const fingerprint = yield* jjRevisionFingerprintWithCommand(
+      root,
+      revision.commitId,
+      run,
+    )
+    if (fingerprint !== pending.content_fingerprint)
+      return yield* new VcsError({
+        message: `refusing commit: prepared jj change ${pending.change_id} drifted from its recorded content fingerprint. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
+      })
+    if (fingerprint === EMPTY_JJ_DIFF_FINGERPRINT)
+      return yield* new VcsError({
+        message: `refusing commit: prepared jj change ${pending.change_id} has no non-.apnea content; completing would abandon it and wedge the transaction. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
+      })
+  })
 }
 
 /**
@@ -1184,37 +1388,21 @@ export function jjPrepareWithCommand(
 ): Effect.Effect<PreparedCommit, VcsError> {
   return Effect.gen(function* () {
     yield* rejectCaseFoldedApneaAlias(root)
-    const trackedRuntime = yield* requireCommand(
-      runCommand(
-        "jj",
-        ["file", "list", "-r", "@-", "--", JJ_APNEA_ICASE],
-        root,
-      ),
-      `jj file list -r @- -- ${JJ_APNEA_ICASE}`,
-    )
-    if (trackedRuntime.stdout.trim()) {
+    const { at, parent } = yield* jjWorkingCopy(root, runCommand)
+    if (at.changeId === parent.changeId)
+      return yield* new VcsError({
+        message: "refusing commit: @ and @- both have the same jj change id",
+      })
+    if (yield* jjRuntimeFiles(root, parent.commitId, runCommand)) {
       return yield* new VcsError({
         message:
           "refusing commit: .apnea exists in the committed parent snapshot",
-        command: `jj file list -r @- -- ${JJ_APNEA_ICASE}`,
       })
     }
-    const at = yield* requireCommand(
-      jjChangeIdWithCommand(root, "@", runCommand),
-      "jj log -r @",
-    )
-    const changeId = at.stdout.trim()
-    if (!changeId) {
-      return yield* new VcsError({
-        message: "refusing commit: could not resolve the @ change id",
-        command: "jj log -r @",
-      })
-    }
-    // Fingerprint the non-.apnea diff of @ before describing; completion
-    // recomputes it over the same revision to detect content drift.
+    const changeId = at.changeId
     const fingerprint = yield* jjRevisionFingerprintWithCommand(
       root,
-      changeId,
+      at.commitId,
       runCommand,
     )
     if (fingerprint === EMPTY_JJ_DIFF_FINGERPRINT) {
@@ -1228,48 +1416,35 @@ export function jjPrepareWithCommand(
     const id = randomUUID()
     const trailerMessage = withTransactionTrailer(message, id)
     yield* requireCommand(
-      runCommand("jj", ["describe", "-m", trailerMessage], root),
+      runCommand(
+        "jj",
+        [
+          "describe",
+          "-r",
+          atJjPosition("@", at.commitId),
+          "-m",
+          trailerMessage,
+        ],
+        root,
+      ),
       "jj describe",
     )
-    return {
+    const prepared = {
       backend: "jj" as const,
       id,
       message: trailerMessage,
       change_id: changeId,
+      parents: parent.commitId,
       content_fingerprint: fingerprint,
     }
-  })
-}
-
-/**
- * Move any `.apnea` diffs the described terminus still carries back into
- * the working copy. `jj describe` snapshots all of `@`, so untracked
- * `.apnea` changes ride along; eviction keeps the commit's complement
- * invariant. Idempotent: a no-op once the diffs are already in `@`.
- */
-function evictApneaFromTerminus(
-  root: string,
-  changeId: string,
-  runCommand: VcsCommandRunner,
-): Effect.Effect<void, VcsError> {
-  return Effect.gen(function* () {
-    const present = yield* requireCommand(
-      runCommand(
-        "jj",
-        ["file", "list", "-r", changeId, "--", JJ_APNEA_ICASE],
-        root,
-      ),
-      `jj file list -r ${changeId} -- ${JJ_APNEA_ICASE}`,
-    )
-    if (!present.stdout.trim()) return
-    yield* requireCommand(
-      runCommand(
-        "jj",
-        ["squash", "--from", changeId, "--into", "@", "--", JJ_APNEA_ICASE],
-        root,
-      ),
-      `jj squash --from ${changeId} --into @ -- ${JJ_APNEA_ICASE}`,
-    )
+    const described = yield* jjWorkingCopy(root, runCommand)
+    if (described.parent.commitId !== parent.commitId)
+      return yield* new VcsError({
+        message:
+          "refusing commit: working-copy parent changed during preparation",
+      })
+    yield* verifyJjTarget(root, described.at, prepared, runCommand)
+    return prepared
   })
 }
 
@@ -1293,93 +1468,70 @@ export function jjCompleteWithCommand(
         message: `refusing commit: pending_commit.id is not a uuid: ${pending.id}`,
       })
     }
-    const at = (yield* requireCommand(
-      jjChangeIdWithCommand(root, "@", runCommand),
-      "jj log -r @",
-    )).stdout.trim()
-    const atMinus = (yield* requireCommand(
-      jjChangeIdWithCommand(root, "@-", runCommand),
-      "jj log -r @-",
-    )).stdout.trim()
-
-    const marker = `${TRANSACTION_TRAILER_PREFIX} ${pending.id}`
-    const descriptionOf = (
-      rev: string,
-    ): Effect.Effect<string | null, VcsError> =>
-      Effect.gen(function* () {
-        const r = yield* requireCommand(
-          runCommand(
-            "jj",
-            ["log", "-r", rev, "--no-graph", "-T", "description"],
-            root,
-          ),
-          `jj log -r ${rev} description`,
-        )
-        return r.stdout.includes(marker) ? r.stdout : null
+    const workspace = yield* jjWorkingCopy(root, runCommand)
+    if (
+      workspace.at.changeId === pending.change_id &&
+      workspace.parent.changeId === pending.change_id
+    )
+      return yield* new VcsError({
+        message:
+          "refusing commit: both @ and @- match the prepared jj change; transaction position is ambiguous",
       })
-
-    // Case 1: target already sits at @- — completion ran before the crash.
-    if (atMinus === pending.change_id) {
-      const description = yield* descriptionOf("@-")
-      if (description === null) {
-        return yield* new VcsError({
-          message: `refusing commit: @- is ${pending.change_id} but its description lacks this transaction's marker`,
-        })
-      }
-      const fingerprint = yield* jjRevisionFingerprintWithCommand(
-        root,
-        pending.change_id,
-        runCommand,
-      )
-      if (fingerprint !== pending.content_fingerprint) {
-        return yield* new VcsError({
-          message: `refusing commit: prepared jj change ${pending.change_id} drifted from its recorded content fingerprint. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
-        })
-      }
-      if (fingerprint === EMPTY_JJ_DIFF_FINGERPRINT) {
-        return yield* new VcsError({
-          message: `refusing commit: prepared jj change ${pending.change_id} has no non-.apnea content; completing would abandon it and wedge the transaction. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
-        })
-      }
-      yield* evictApneaFromTerminus(root, pending.change_id, runCommand)
-      return pending.change_id
-    }
-
-    // Case 2: target is still @ — crash hit between describe and `jj new`.
-    if (at === pending.change_id) {
-      const description = yield* descriptionOf("@")
-      if (description === null) {
-        return yield* new VcsError({
-          message: `refusing commit: @ is ${pending.change_id} but its description lacks this transaction's marker`,
-        })
-      }
-      const fingerprint = yield* jjRevisionFingerprintWithCommand(
-        root,
-        pending.change_id,
-        runCommand,
-      )
-      if (fingerprint !== pending.content_fingerprint) {
-        return yield* new VcsError({
-          message: `refusing commit: prepared jj change ${pending.change_id} drifted from its recorded content fingerprint. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
-        })
-      }
-      if (fingerprint === EMPTY_JJ_DIFF_FINGERPRINT) {
-        return yield* new VcsError({
-          message: `refusing commit: prepared jj change ${pending.change_id} has no non-.apnea content; completing would abandon it and wedge the transaction. ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
-        })
-      }
+    let current = workspace
+    if (workspace.at.changeId === pending.change_id) {
+      yield* verifyJjTarget(root, workspace.at, pending, runCommand)
       yield* requireCommand(
-        runCommand("jj", ["new", pending.change_id], root),
-        `jj new ${pending.change_id}`,
+        runCommand(
+          "jj",
+          ["new", atJjPosition("@", workspace.at.commitId)],
+          root,
+        ),
+        `jj new ${workspace.at.commitId}`,
       )
-      yield* evictApneaFromTerminus(root, pending.change_id, runCommand)
-      return pending.change_id
+      current = yield* jjWorkingCopy(root, runCommand)
+    } else if (workspace.parent.changeId !== pending.change_id) {
+      return yield* new VcsError({
+        message: `refusing commit: prepared jj change ${pending.change_id} is neither @ nor @- (repository moved on since preparation). ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
+        command: "jj log -r @",
+      })
     }
-
-    return yield* new VcsError({
-      message: `refusing commit: prepared jj change ${pending.change_id} is neither @ nor @- (repository moved on since preparation). ${JJ_DRIFT_RECOVERY_GUIDANCE}`,
-      command: "jj log -r @-",
-    })
+    yield* verifyJjTarget(root, current.parent, pending, runCommand)
+    if (yield* jjRuntimeFiles(root, current.parent.commitId, runCommand)) {
+      // Moving only the workflow files rewrites both commits. Verify the new
+      // terminus before exposing its hash or moving the final bookmark.
+      yield* requireCommand(
+        runCommand(
+          "jj",
+          [
+            "squash",
+            "--from",
+            atJjPosition("@-", current.parent.commitId),
+            "--into",
+            atJjPosition("@", current.at.commitId),
+            "--",
+            JJ_APNEA_ICASE,
+          ],
+          root,
+        ),
+        "jj squash workflow files into working copy",
+      )
+      current = yield* jjWorkingCopy(root, runCommand)
+      yield* verifyJjTarget(root, current.parent, pending, runCommand)
+      if (yield* jjRuntimeFiles(root, current.parent.commitId, runCommand))
+        return yield* new VcsError({
+          message: "refusing commit: .apnea remains in the committed terminus",
+        })
+    }
+    const finalWorkspace = yield* jjWorkingCopy(root, runCommand)
+    if (
+      finalWorkspace.parent.commitId !== current.parent.commitId ||
+      finalWorkspace.at.changeId !== current.at.changeId
+    )
+      return yield* new VcsError({
+        message:
+          "refusing commit: workspace moved during terminus verification",
+      })
+    return current.parent.commitId
   })
 }
 
@@ -1422,11 +1574,8 @@ export const VcsLive = Layer.effect(
     ): Effect.Effect<string, VcsError> =>
       Effect.gen(function* () {
         const branch = `apnea/${slug}`
-        const cur = yield* requireCommand(
-          run("git", ["rev-parse", "--abbrev-ref", "HEAD"], root),
-          "git rev-parse HEAD",
-        )
-        if (cur.stdout.trim() === branch) return branch
+        const cur = yield* gitCurrentBranchWithCommand(root, run)
+        if (cur === `refs/heads/${branch}`) return branch
         const exists = yield* run(
           "git",
           ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
@@ -1463,7 +1612,7 @@ export const VcsLive = Layer.effect(
     ): Effect.Effect<PreparedCommit, VcsError> => {
       return vcs === "jj"
         ? jjPrepareWithCommand(root, message, run)
-        : gitPrepareWithCommand(root, message, run)
+        : gitPrepareWithCommand(root, message, run, runRaw)
     }
 
     const completeCommit = (
@@ -1494,21 +1643,31 @@ export const VcsLive = Layer.effect(
     const setBookmarkAtTerminus = (
       root: string,
       slug: string,
+      committedId: string,
     ): Effect.Effect<void, VcsError> =>
       Effect.gen(function* () {
+        if (!JJ_COMMIT_ID.test(committedId))
+          return yield* new VcsError({
+            message: "refusing bookmark: invalid jj commit id",
+          })
+        const terminus = atJjPosition("@-", committedId)
         const name = `apnea/${slug}`
-        const r = yield* run("jj", ["bookmark", "set", name, "-r", "@-"], root)
+        const r = yield* run(
+          "jj",
+          ["bookmark", "set", name, "-r", terminus],
+          root,
+        )
         if (!r.ok) {
           const fallback = yield* run(
             "jj",
-            ["bookmark", "create", name, "-r", "@-"],
+            ["bookmark", "create", name, "-r", terminus],
             root,
           )
           if (!fallback.ok) {
             return yield* new VcsError({
               message:
                 fallback.stderr || fallback.stdout || r.stderr || r.stdout,
-              command: `jj bookmark set ${name} -r @-`,
+              command: `jj bookmark set ${name} -r ${terminus}`,
             })
           }
         }
@@ -1525,6 +1684,11 @@ export const VcsLive = Layer.effect(
       detect,
       isDirty,
       treeFingerprint,
+      reviewFingerprint: (root, vcs) =>
+        (vcs === "git"
+          ? gitCandidate(root, run, runRaw)
+          : jjCandidate(root, run)
+        ).pipe(Effect.map(changeFingerprint)),
       ensureGitBranch,
       prepareCommit,
       completeCommit,

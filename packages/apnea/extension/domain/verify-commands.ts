@@ -38,10 +38,12 @@ function boldHeading(line: string): string | null {
 function scanMarkdown(text: string): {
   fences: FenceRegion[]
   headings: Heading[]
+  unsupportedFences: number[]
   unclosedFence: boolean
 } {
   const fences: FenceRegion[] = []
   const headings: Heading[] = []
+  const unsupportedFences: number[] = []
   let open:
     | {
         marker: "`" | "~"
@@ -86,6 +88,10 @@ function scanMarkdown(text: string): {
           indent: opening[1]!.length,
         }
       } else {
+        // Nested Markdown fences are not executable in this grammar. Record
+        // them outside scripts so heredoc examples remain literal script text.
+        if (/^[\t ]*(?:(?:[-+*>]|\d+[.)])[\t ]*)*(?:`{3,}|~{3,})/.test(line))
+          unsupportedFences.push(offset)
         const atx = atxHeading(line)
         const bold = boldHeading(line)
         if (atx) {
@@ -104,7 +110,12 @@ function scanMarkdown(text: string): {
     offset = next
   }
 
-  return { fences, headings, unclosedFence: open !== undefined }
+  return {
+    fences,
+    headings,
+    unsupportedFences,
+    unclosedFence: open !== undefined,
+  }
 }
 
 function toVerifyBlock(text: string, fence: FenceRegion): VerifyBlock | null {
@@ -163,13 +174,34 @@ function extractLegacyBlocks(text: string): VerifyBlock[] {
  * section, only the last shell fence is verification, matching legacy package
  * selection without splitting a script into unrelated command lines.
  */
-export function extractVerifyBlocks(phasePackageText: string): VerifyBlock[] {
+export const verifySectionHelp =
+  "Use exactly one ## Verify commands section containing nonempty sh, bash or shell fences. Put fences at the left margin. Use ### for check groups and ## for separate examples. Remove competing verification headings and bold dividers."
+
+export function extractVerifyBlocks(
+  phasePackageText: string,
+  format?: "section",
+): VerifyBlock[] {
   const text = normalizeVerifySource(phasePackageText)
-  const { fences, headings, unclosedFence } = scanMarkdown(text)
+  const { fences, headings, unsupportedFences, unclosedFence } =
+    scanMarkdown(text)
   if (unclosedFence) return []
-  const verifyHeading = headings.find(
+  const matches = headings.filter(
     (heading) => heading.text.toLowerCase() === "verify commands",
   )
+
+  const verifyHeading = matches[0]
+  if (
+    format === "section" &&
+    (matches.length !== 1 ||
+      verifyHeading?.rank !== 2 ||
+      headings.some(
+        (h) =>
+          h !== verifyHeading &&
+          (h.rank === null || h.rank <= 2) &&
+          /^(?:verify|verification)(?:\s+commands)?[:]?$/i.test(h.text),
+      ))
+  )
+    return []
 
   if (verifyHeading) {
     const nextHeading = headings.find(
@@ -179,14 +211,40 @@ export function extractVerifyBlocks(phasePackageText: string): VerifyBlock[] {
           verifyHeading.rank === null ||
           (heading.rank !== null && heading.rank <= verifyHeading.rank)),
     )
+    // Legacy packages used bold headings as boundaries. In a new package a
+    // later fence could be either an example or a required check. Never guess.
+    if (format === "section" && nextHeading?.rank === null) {
+      const end =
+        headings.find(
+          (h) => h.start >= nextHeading.end && h.rank !== null && h.rank <= 2,
+        )?.start ?? text.length
+      if (
+        fences.some((f) => f.start >= nextHeading.end && f.start < end) ||
+        unsupportedFences.some(
+          (offset) => offset >= nextHeading.end && offset < end,
+        )
+      )
+        return []
+    }
     const sectionEnd = nextHeading?.start ?? text.length
+    if (
+      format === "section" &&
+      unsupportedFences.some(
+        (offset) => offset >= verifyHeading.end && offset < sectionEnd,
+      )
+    )
+      return []
     const sectionFences = fences.filter(
       (fence) => fence.start >= verifyHeading.end && fence.start < sectionEnd,
     )
+    if (format === "section" && sectionFences.some((f) => f.indent > 0))
+      return []
     const blocks = sectionFences
       .filter(isShellFence)
       .map((fence) => toVerifyBlock(text, fence))
       .filter((block): block is VerifyBlock => block !== null)
+    if (format === "section")
+      return blocks.length === sectionFences.length ? blocks : []
     return sectionFences.length > 0
       ? blocks
       : extractLegacyBlocks(text.slice(verifyHeading.end, sectionEnd))

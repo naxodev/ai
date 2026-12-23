@@ -52,6 +52,8 @@ export interface JjPendingCommit extends PendingCommitCore {
   change_id: string
   /** Fingerprint of the change's non-.apnea diff at preparation time. */
   content_fingerprint: string
+  /** Older transactions did not record the base. */
+  parents?: string
 }
 
 /**
@@ -85,6 +87,8 @@ export interface ApneaConfig {
 
 export interface RunState {
   version: 2
+  /** Older runs retain legacy verification selection until they finish. */
+  verify_format?: "section"
   /** Absent only on legacy runs, which retain their original paths. */
   run_id?: string
   /** Append-only ownership, including replaced and completed workers. */
@@ -93,8 +97,16 @@ export interface RunState {
   step: Step
   phase_index: number
   phase_count_hint: number | null
+  /** Written with phase advancement, including recovery of an interrupted commit. */
+  completed_phases?: Array<{
+    phase_index: number
+    commit_id: string
+    verify_log: string
+  }>
   /** Keys: plan_review | phase-NN/code_review | phase-NN/coding | finishing */
   rounds: Record<string, number>
+  /** Last artifact number covered by a human reset, per review gate. */
+  review_resets?: Record<string, number>
   vcs: VcsBackend
   allow_dirty: boolean
   goal: string
@@ -133,6 +145,12 @@ export interface RunState {
    * prompted extended its own deadline forever and never timed out.
    */
   pending_final_grace: boolean
+  pending_recovery?:
+    | "pane_missing"
+    | "worker_exited"
+    | "timeout"
+    | "review_retry"
+    | "review_timeout"
   /** True once the one-time deadline extension has been consumed. */
   pending_extended: boolean
   /**
@@ -150,6 +168,14 @@ export interface RunState {
   package_root: string
   /** Tree snapshot fingerprint before reviewer dispatch */
   reviewer_tree_fingerprint: string | null
+  phase_review_progress?: {
+    rejected_tree: string | null
+    recovery_round: number | null
+    decision: "stalled_after_replan" | "round_limit" | null
+  }
+  invalidated_review?: "plan_review" | "code_review"
+  plan_review_input?: { digest: string; attempt?: string }
+  review_inputs?: { change: string; phase_package: string; verdict?: string }
   /** Last known phase package path for verify/commit */
   current_phase_package: string | null
   /** Last code-review path for commit gate */
@@ -170,10 +196,13 @@ export interface RunState {
 }
 
 export interface FrontMatter {
+  duplicateField?: string
+  phase_count?: string
   status?: string
   verdict?: string
   nits?: string
   rework?: string
+  progress?: string
   raw: string
   body: string
 }

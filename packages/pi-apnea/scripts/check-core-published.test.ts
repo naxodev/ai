@@ -22,6 +22,21 @@ async function manifest(range: string): Promise<{
 }
 
 describe("checkCorePublished", () => {
+  test("a newer release cannot mask a range that installs Apnea without resume guidance or history", async () => {
+    const fixture = await manifest("^0.3.0")
+    try {
+      await expect(
+        checkCorePublished({
+          manifestPath: fixture.path,
+          queryVersions: async () => ["0.3.0", "0.3.1"],
+          sleep: async () => {},
+          attempts: 1,
+        }),
+      ).rejects.toThrow("0.3.0")
+    } finally {
+      await fixture.cleanup()
+    }
+  })
   test("bounds each npm view request", async () => {
     let timeoutMs: number | undefined
     const versions = await queryNpmVersions(async (_args, options) => {
@@ -34,11 +49,11 @@ describe("checkCorePublished", () => {
   })
 
   test("accepts a published core version that satisfies the manifest range", async () => {
-    const fixture = await manifest("^0.1.0")
+    const fixture = await manifest("^0.4.0")
     try {
       await checkCorePublished({
         manifestPath: fixture.path,
-        queryVersions: async () => ["0.0.9", "0.1.4", "0.2.0"],
+        queryVersions: async () => ["0.3.0", "0.4.4", "0.5.0"],
         sleep: async () => {},
       })
     } finally {
@@ -47,7 +62,7 @@ describe("checkCorePublished", () => {
   })
 
   test("retries a bounded number of times before failing", async () => {
-    const fixture = await manifest("^0.2.0")
+    const fixture = await manifest("^0.5.0")
     const sleeps: number[] = []
     let queries = 0
     try {
@@ -58,14 +73,14 @@ describe("checkCorePublished", () => {
           retryDelayMs: 25,
           queryVersions: async () => {
             queries += 1
-            return ["0.1.9"]
+            return ["0.4.9"]
           },
           sleep: async (milliseconds) => {
             sleeps.push(milliseconds)
           },
         }),
       ).rejects.toThrow(
-        "no published @naxodev/apnea version satisfies ^0.2.0 after 3 attempts",
+        "no published @naxodev/apnea version satisfies ^0.5.0 after 3 attempts",
       )
       expect(queries).toBe(3)
       expect(sleeps).toEqual([25, 25])
@@ -88,14 +103,14 @@ describe("checkCorePublished", () => {
   })
 
   test("allows enough default retries for coordinated release propagation", async () => {
-    const fixture = await manifest("^0.2.0")
+    const fixture = await manifest("^0.5.0")
     let queries = 0
     try {
       await checkCorePublished({
         manifestPath: fixture.path,
         queryVersions: async () => {
           queries += 1
-          return queries === 6 ? ["0.2.0"] : ["0.1.9"]
+          return queries === 6 ? ["0.5.0"] : ["0.4.9"]
         },
         sleep: async () => {},
       })

@@ -190,18 +190,17 @@ test("production session controller receives replay/live/replacement state witho
   view.controller.dispose()
 })
 
-test("commands delegate immediately, retain narrow latest seek, and preserve loading", async () => {
+test("toggle and same-recording seeks delegate immediately, retain the latest seek and preserve loading", async () => {
   const { client, calls } = createClient()
   const gate = deferred<void>()
   client.gate = gate.promise
   const view = harness(client)
   await flush()
   const play = view.controller.playPause()
-  const next = view.controller.next()
   const firstSeek = view.controller.seek(10_000)
   const latestSeek = view.controller.seek(20_000)
   await flush()
-  expect(calls).toEqual(["toggle", "next", "seek:10000"])
+  expect(calls).toEqual(["toggle", "seek:10000"])
   expect(view.session.loading).toBeTrue()
   expect(view.session.player).toMatchObject({
     is_playing: false,
@@ -210,8 +209,8 @@ test("commands delegate immediately, retain narrow latest seek, and preserve loa
     track: { duration_ms: 180_000 },
   })
   gate.resolve()
-  await Promise.all([play, next, firstSeek, latestSeek])
-  expect(calls).toEqual(["toggle", "next", "seek:10000", "seek:20000"])
+  await Promise.all([play, firstSeek, latestSeek])
+  expect(calls).toEqual(["toggle", "seek:10000", "seek:20000"])
   expect(view.session.loading).toBeFalse()
   expect(view.session.player).toMatchObject({
     is_playing: false,
@@ -768,3 +767,204 @@ test("disposal settles callers and fences held command and late state", async ()
   expect(view.session.player).toBe(before)
   expect(view.session.loading).toBeFalse()
 })
+
+test.each(["B", "idle", "A"])(
+  "a pending seek belongs to its recording across a snapshot for %s",
+  async (name) => {
+    const { client, calls } = createClient()
+    const view = harness(client)
+    await flush()
+    const gate = deferred<void>()
+    client.gate = gate.promise
+    const first = view.controller.seek(10_000)
+    await flush()
+    const pending = view.controller.seek(120_000)
+    const last = view.controller.seek(140_000)
+    const next = player(name)
+    if (next.track) next.track.duration_ms = name === "B" ? 50_000 : 181_000
+    client.emitState(next)
+    gate.resolve()
+    await Promise.all([first, pending, last])
+    expect(calls).toEqual(
+      name === "A" ? ["seek:10000", "seek:140000"] : ["seek:10000"],
+    )
+    expect(view.session.loading).toBeFalse()
+    view.controller.dispose()
+  },
+)
+
+test.each(["next", "prev"] as const)(
+  "a local seek waiting behind a held command cannot cross %s",
+  async (action) => {
+    const { client, calls } = createClient()
+    const view = harness(client)
+    await flush()
+    const gate = deferred<void>()
+    client.gate = gate.promise
+    const first = view.controller.seek(10_000)
+    await flush()
+    const queued = view.controller.seek(140_000)
+    const navigation = view.controller[action]()
+    const whileSwitching = view.controller.seek(20_000)
+    await flush()
+    gate.resolve()
+    await Promise.all([first, queued, navigation, whileSwitching])
+    expect(calls).toEqual([
+      "seek:10000",
+      action === "next" ? "next" : "previous",
+    ])
+    client.emitState(player("B"))
+    await view.controller.seek(20_000)
+    expect(calls.at(-1)).toBe("seek:20000")
+    expect(view.session.loading).toBeFalse()
+    view.controller.dispose()
+  },
+)
+
+test("an active seek must bind to the displayed client before a synchronous replacement snapshot", async () => {
+  const { client } = createClient()
+  const issued: string[] = []
+  client.seek = (position: number) => {
+    issued.push(String(client.state.state.track?.id))
+    return client.command("seek:" + position)
+  }
+  const view = harness(client)
+  await flush()
+  const active = view.controller.seek(140_000)
+  client.emitState(player("B"))
+  await active
+  expect(issued).toEqual(["A"])
+  view.controller.dispose()
+})
+
+test("details learned after queuing a seek prevent a later conflicting recording from receiving it", async () => {
+  const initial = player("A")
+  initial.track!.artists = ""
+  const { client, calls } = createClient(initial)
+  const view = harness(client)
+  await flush()
+  const gate = deferred<void>()
+  client.gate = gate.promise
+  const first = view.controller.seek(10_000)
+  await flush()
+  const queued = view.controller.seek(140_000)
+  for (const artists of ["Alice", "", "Bob"]) {
+    const snapshot = player("A")
+    snapshot.track!.artists = artists
+    client.emitState(snapshot)
+  }
+  gate.resolve()
+  await Promise.all([first, queued])
+  expect(calls).toEqual(["seek:10000"])
+  expect(view.session.loading).toBeFalse()
+  view.controller.dispose()
+})
+
+test.skipIf(process.platform === "win32")(
+  "a blocked writer cannot retarget a queued click when idle and replay coalesce",
+  async () => {
+    const root = await mkdtemp("/tmp/music-replay-")
+    const runtime = resolveMusicSessionRuntimePaths({ root })
+    const provider = createFakeProvider(player("A"))
+    const blocked = deferred<void>(),
+      started = deferred<void>(),
+      coalesced = deferred<void>()
+    let hold = false
+    let firstConnection = true
+    let resume = () => {}
+    const original = provider.transport.bind(provider)
+    provider.transport = async (action, position) => {
+      if (action === "seek") started.resolve()
+      return original(action, position)
+    }
+    const server = await startMusicSessionServer({ runtime }, provider, {
+      onJoinCommitted(socket) {
+        if (!firstConnection) return
+        firstConnection = false
+        const send = socket.write.bind(socket)
+        // Accept the current frame but hold the next one until the simulated drain.
+        socket.write = ((frame: Buffer) => {
+          const accepted = send(frame)
+          if (!hold) return accepted
+          hold = false
+          resume = () => {
+            socket.emit("drain")
+          }
+          return false
+        }) as typeof socket.write
+      },
+      onWriterBlocked() {
+        blocked.resolve()
+      },
+      onStateCoalesced() {
+        coalesced.resolve()
+      },
+    })
+    let view: ReturnType<typeof harness> | undefined
+    let observer: ReconnectingMusicSessionClient | undefined
+    try {
+      const client = await createReconnectingMusicSessionClient({
+        runtime,
+        clientId: "paused-reader",
+        hostKind: "opencode",
+        launcher: async () => {
+          throw Error("fixture server is running")
+        },
+      })
+      view = harness(client)
+      observer = await createReconnectingMusicSessionClient({
+        runtime,
+        clientId: "healthy-reader",
+        hostKind: "test",
+        launcher: async () => {
+          throw Error("fixture server is running")
+        },
+      })
+      await flush()
+      expect(view.session.player?.track?.id).toBe("A")
+      provider.blockTransport()
+      const first = view.controller.seek(1000)
+      await started.promise
+      const old = view.controller.seek(120_000)
+      hold = true
+      const emit = (name: string, fetched_at: number) => {
+        provider.state = { ...player(name), fetched_at }
+        provider.emit({ type: "snapshot", state: provider.state })
+      }
+      emit("A", 51)
+      await blocked.promise
+      const visible: number[] = []
+      const replay = deferred<void>()
+      const unsubscribe = client.subscribeState(({ state }) => {
+        visible.push(state.fetched_at)
+        if (state.fetched_at === 53) replay.resolve()
+      })
+      const idle = deferred<void>()
+      observer.subscribeState(({ state }) => {
+        if (state.fetched_at === 52) idle.resolve()
+      })
+      emit("idle", 52)
+      await idle.promise
+      emit("A", 53)
+      await coalesced.promise
+      resume()
+      await replay.promise
+      unsubscribe()
+      expect(visible).not.toContain(52)
+      provider.releaseTransport()
+      await Promise.all([first, old])
+      expect(provider.calls).toEqual(["seek"])
+      expect(view.session.loading).toBeFalse()
+      await view.controller.seek(2000)
+      expect(provider.calls).toEqual(["seek", "seek"])
+    } finally {
+      resume()
+      provider.releaseTransport()
+      view?.controller.dispose()
+      await observer?.dispose()
+      await server.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  12_000,
+)

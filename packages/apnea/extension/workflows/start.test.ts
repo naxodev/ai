@@ -65,7 +65,7 @@ describe("startWorkflow (fake layers)", () => {
       if (result.ok) {
         expect(result.data?.next).toBe("dispatch_role")
         expect(result.data?.next_args).toEqual({ kind: "plan" })
-        expect(result.legal_next).toEqual(["dispatch_role", "workflow_wait"])
+        expect(result.legal_next).toEqual(["dispatch_role"])
         expect(result.data?.note).toContain("does not launch roles")
         expect((result.data?.state as RunState).required_rework).toBeNull()
       }
@@ -92,6 +92,44 @@ describe("startWorkflow (fake layers)", () => {
       expectFailure(r, "ConfigError")
     }).pipe(Effect.provide(layer))
   })
+
+  itEffect(
+    "rejects unrecoverable branch names before switching branches",
+    () => {
+      const { layer, vcs } = layerOf(makeFakeFileSystem(), { detect: "git" })
+      return Effect.gen(function* () {
+        for (const slug of [
+          "a//b",
+          "a/.b",
+          "a/b.lock",
+          "a/b..c",
+          "a//",
+          "x.lock/child",
+          "trailing.",
+          "x@{y",
+          "a[1]",
+          "a:b",
+          "a?b",
+          "a\\b",
+          "a*b",
+          "a^b",
+          "a~b",
+          "a\tb",
+          "x\x7f",
+          "/a",
+          "bad name",
+          "a/",
+          "a/..",
+        ]) {
+          const r = yield* Effect.result(
+            startWorkflow({ goal: "test", slug }, ROOT),
+          )
+          expect(expectFailure(r, "GateRefused").gate).toBe("slug")
+        }
+        expect(vcs.ensureBranches).toHaveLength(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
 
   itEffect("git backend → ensureGitBranch recorded", () => {
     const fsFake = makeFakeFileSystem()
@@ -327,7 +365,7 @@ describe("statusWorkflow (fake layers)", () => {
 })
 
 describe("resetRoundsWorkflow (fake layers)", () => {
-  itEffect("zeros counter", () => {
+  itEffect("renews the allowance without rewinding the review history", () => {
     const existing: RunState = {
       version: 2,
       slug: "ex",
@@ -364,7 +402,9 @@ describe("resetRoundsWorkflow (fake layers)", () => {
     return Effect.gen(function* () {
       const result = yield* resetRoundsWorkflow({ gate: "plan_review" }, ROOT)
       expect(result.ok).toBe(true)
-      if (result.ok) expect(result.message).toContain("3 → 1")
+      const saved = JSON.parse(fsFake.files.get(statePath(ROOT))!)
+      expect(saved.rounds.plan_review).toBe(3)
+      expect(saved.review_resets.plan_review).toBe(3)
     }).pipe(Effect.provide(layer))
   })
 })

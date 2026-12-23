@@ -178,6 +178,6 @@ Project entries that include `cmd`, `cmd_oneshot`, `cmd_interactive`, or `bin` â
 - Point at the manual gate before claiming readiness
 
 Existing global config is merged only after bounded JSON parsing. Malformed global JSON is left
-unchanged unless the human passes `--force`; forced replacement is atomic and reported. Existing
-project config is validated before setup overwrites role bindings and malformed content fails
-closed.
+unchanged unless the human passes `--force`; forced replacement is atomic and reported. Project setup validates the existing overlay and preserves timeouts and review limits. Explicit project bindings win. Inherited roles continue to follow global settings. Apnea fills roles that have no binding in either file. Use `--project --force` to replace bindings and global profiles. Malformed project config always stops setup.
+
+Apnea records a digest of the selected profile and command for pane reuse. It omits launch arguments from dispatch results and from the state shown by status and resume. Legacy raw state and exact recovery archives can contain those arguments. Keep secrets out of command lines and keep `.apnea` private.

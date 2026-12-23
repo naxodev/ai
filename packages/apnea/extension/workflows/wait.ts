@@ -1,15 +1,22 @@
 import { Clock, Effect, Exit, Option, Result } from "effect"
+import { rejectedReviewTarget } from "../domain/rounds.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
 import { inferKind } from "../domain/artifact-kind.ts"
 import { deadlineAfter, timeoutMsForKind } from "../domain/timeouts.ts"
 import {
   asVerdict,
+  artifactFingerprint,
   isCompleteArtifact,
   parseFrontMatter,
 } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly, shellJoin } from "../domain/herdr.ts"
-import { abs, rel } from "../domain/paths.ts"
-import { nextAfter, toolAllowed } from "../domain/state-machine.ts"
+import { abs, rel, planPath, approvedPlanPath } from "../domain/paths.ts"
+import { guidedResult } from "./next.ts"
+import {
+  toolAllowed,
+  invalidReviewHint,
+  reviewTimeoutHint,
+} from "../domain/state-machine.ts"
 import {
   ArtifactInvalid,
   GateRefused,
@@ -19,7 +26,7 @@ import {
   type AppError,
 } from "../errors.ts"
 import type { FrontMatter } from "../domain/types.ts"
-import { ok, type ToolResult } from "../result.ts"
+import type { ToolResult } from "../result.ts"
 import {
   validateArtifactCompletion,
   type AcceptedArtifactCompletion,
@@ -193,6 +200,11 @@ export const waitWorkflow = (
       })
     }
     const pendingArtifact = state.pending_artifact
+    if (state.invalidated_review)
+      return yield* new GateRefused({
+        gate: "reviewer_clean_tree",
+        message: invalidReviewHint(state.invalidated_review, state),
+      })
 
     const cfg = yield* config.load(root)
 
@@ -273,7 +285,8 @@ export const waitWorkflow = (
     }
     const requireVerdict = kind === "plan_review" || kind === "code_review"
 
-    const readArtifact = (): Effect.Effect<FrontMatter | null, AppError> =>
+    type ReadArtifact = FrontMatter & { fingerprint: string }
+    const readArtifact = (): Effect.Effect<ReadArtifact | null, AppError> =>
       Effect.gen(function* () {
         const present = yield* fs.projectPathExists(root, artifactAbs)
         if (!present) return null
@@ -286,11 +299,87 @@ export const waitWorkflow = (
               }),
           ),
         )
-        return parseFrontMatter(text)
+        const fm = parseFrontMatter(text)
+        return fm
+          ? { ...fm, fingerprint: artifactFingerprint(pendingArtifact, text) }
+          : null
       })
 
+    let lastStatus = "waiting"
+    const pendingResult = (now: number) => {
+      const elapsed = Math.round((now - dispatchedAt) / 1000)
+      const remaining = Math.max(
+        0,
+        Math.round(((state.pending_deadline_ms ?? budgetEnd) - now) / 1000),
+      )
+      return guidedResult(
+        state,
+        `still waiting for ${pendingArtifact} (${elapsed}s elapsed, ${remaining}s before timeout)`,
+        {
+          pending: true,
+          artifact: pendingArtifact,
+          elapsed_s: elapsed,
+          remaining_s: remaining,
+          last_agent_status: lastStatus,
+        },
+      )
+    }
+
+    // Interrupt only read-only checks. Once advancement starts the state save must finish.
+    const withinBudget = <A>(check: Effect.Effect<A, AppError>) =>
+      Effect.gen(function* () {
+        const remaining = budgetEnd - (yield* Clock.currentTimeMillis)
+        if (remaining <= 0) return Option.none<A>()
+        const result = yield* Effect.raceFirst(
+          Effect.map(check, Option.some),
+          Effect.sleep(remaining).pipe(Effect.as(Option.none<A>())),
+        )
+        return (yield* Clock.currentTimeMillis) >= budgetEnd
+          ? Option.none<A>()
+          : result
+      })
+
+    const invalidateReview = Effect.fn("Apnea.invalidateReview")(function* (
+      reason: string,
+    ) {
+      if (kind !== "code_review" && kind !== "plan_review")
+        return yield* new GateRefused({
+          gate: "reviewer_clean_tree",
+          message: reason,
+        })
+      state.invalidated_review = kind
+      state.last_error = reason
+      yield* store.save(state, root)
+      return yield* new GateRefused({
+        gate: "reviewer_clean_tree",
+        message: reason + " " + invalidReviewHint(kind, state),
+        details: { artifact: pendingArtifact },
+      })
+    })
+
+    const reviewBudgetSpent = Effect.fn("Apnea.reviewBudgetSpent")(
+      function* () {
+        const now = yield* Clock.currentTimeMillis
+        const exhausted =
+          state.pending_recovery === "review_retry" ||
+          state.pending_recovery === "review_timeout" ||
+          (state.pending_deadline_ms !== null &&
+            now >= state.pending_deadline_ms)
+        state.pending_recovery = exhausted ? "review_timeout" : "review_retry"
+        if (exhausted) state.last_error = reviewTimeoutHint
+        yield* store.save(state, root)
+        if (exhausted)
+          return yield* new GateRefused({
+            gate: "review_budget",
+            message: reviewTimeoutHint,
+            details: { artifact: pendingArtifact },
+          })
+        return pendingResult(now)
+      },
+    )
+
     const advanceOnComplete = (
-      fm: FrontMatter,
+      fm: ReadArtifact,
       completion: AcceptedArtifactCompletion,
       msg = "artifact ready",
     ): Effect.Effect<ToolResult, AppError> =>
@@ -299,29 +388,74 @@ export const waitWorkflow = (
           state.pending_role === "reviewer" &&
           state.reviewer_tree_fingerprint != null
         ) {
-          const now = yield* vcsSvc.treeFingerprint(root, state.vcs)
-          if (now !== state.reviewer_tree_fingerprint) {
-            state.last_error = "reviewer dirtied file tree"
-            yield* store.save(state, root)
-            return yield* new GateRefused({
-              gate: "reviewer_clean_tree",
-              message:
-                "reviewer dirty-tree detection: file content changed during review — escalate to human",
-              details: {
-                before: state.reviewer_tree_fingerprint,
-                after: now,
-                artifact: pendingArtifact,
-              },
-            })
-          }
+          const checked = yield* withinBudget(
+            vcsSvc.treeFingerprint(root, state.vcs),
+          )
+          if (Option.isNone(checked)) return yield* reviewBudgetSpent()
+          const now = checked.value
+          if (now !== state.reviewer_tree_fingerprint)
+            return yield* invalidateReview(
+              "The file tree changed during review.",
+            )
         }
 
-        const { next, rework } = completion
+        if (
+          kind === "plan_review" &&
+          !state.plan_review_input &&
+          fm.verdict === "APPROVED"
+        )
+          return yield* invalidateReview(
+            "The old review has no record of the submitted plan.",
+          )
+        if (kind === "plan_review" && state.plan_review_input) {
+          const file = planPath(root, state.run_id)
+          const text = (yield* fs.projectPathExists(root, file))
+            ? yield* fs.readProjectFile(root, file)
+            : null
+          if (
+            text === null ||
+            artifactFingerprint(rel(file, root), text) !==
+              state.plan_review_input.digest
+          )
+            return yield* invalidateReview("The plan changed during review.")
+          if (fm.verdict === "APPROVED")
+            yield* fs.writeProjectFile(
+              root,
+              approvedPlanPath(root, state.run_id),
+              text,
+            )
+        }
 
+        let { next, rework } = completion
+
+        if (kind === "plan")
+          state.phase_count_hint = completion.frontmatter.phase_count ?? null
         if (kind === "phase_package") {
           state.current_phase_package = pendingArtifact
         }
         if (kind === "code_review") {
+          if (state.review_inputs) {
+            const pkg = state.current_phase_package
+            const checked = yield* withinBudget(
+              vcsSvc.reviewFingerprint(root, state.vcs),
+            )
+            if (Option.isNone(checked)) return yield* reviewBudgetSpent()
+            if (
+              !pkg ||
+              !(yield* fs.projectPathExists(root, abs(pkg, root))) ||
+              artifactFingerprint(
+                pkg,
+                yield* fs.readProjectFile(root, abs(pkg, root)),
+              ) !== state.review_inputs.phase_package ||
+              checked.value !== state.review_inputs.change
+            )
+              return yield* invalidateReview(
+                "The phase package or base changed during review.",
+              )
+            if (completion.next === "committing")
+              state.review_inputs.verdict = fm.fingerprint
+            else delete state.review_inputs
+          }
           state.current_code_review = pendingArtifact
         }
         const verdict = asVerdict(fm.verdict)
@@ -329,8 +463,16 @@ export const waitWorkflow = (
           state.required_rework = verdict === "CHANGES_REQUIRED" ? "plan" : null
         }
         if (kind === "code_review") {
-          state.required_rework =
-            verdict === "CHANGES_REQUIRED" ? (rework ?? "code") : null
+          if (verdict === "CHANGES_REQUIRED") {
+            rework = rejectedReviewTarget(
+              state,
+              cfg.review_round_cap,
+              rework ?? "code",
+              completion.frontmatter.progress,
+            )
+            next = rework === "phase_package" ? "phase_packaging" : "coding"
+            state.required_rework = rework
+          } else state.required_rework = null
         }
         state.step = next
         state.pending_artifact = null
@@ -345,7 +487,8 @@ export const waitWorkflow = (
         state.last_error = null
         yield* store.save(state, root)
 
-        return ok(
+        return guidedResult(
+          state,
           `${msg}; step → ${next}`,
           {
             artifact: rel(artifactAbs, root),
@@ -355,11 +498,10 @@ export const waitWorkflow = (
             rework: rework ?? null,
             step: next,
           },
-          nextAfter(next),
+          cfg.review_round_cap,
         )
       })
 
-    let lastStatus = "waiting"
     /**
      * Both counters below are per-call on purpose. They measure a duration
      * by polling, and `minBudgetFor` guarantees this call is long enough to
@@ -444,7 +586,12 @@ export const waitWorkflow = (
           state.pending_deadline_ms ?? deadlineAfter(startedMs, timeout)
 
         const fm = yield* readArtifact()
-        const completion = validateArtifactCompletion(kind, fm, pendingArtifact)
+        const completion = validateArtifactCompletion(
+          kind,
+          fm,
+          pendingArtifact,
+          state.verify_format,
+        )
         if (Result.isFailure(completion)) return yield* completion.failure
         if (completion.success !== null) {
           return yield* advanceOnComplete(
@@ -459,6 +606,7 @@ export const waitWorkflow = (
           if (!info.ok) {
             lastStatus = "pane_missing"
             if (now - dispatchedAt > GRACE_MS) {
+              state.pending_recovery = "pane_missing"
               state.last_error = `role pane missing while waiting for ${pendingArtifact}`
               yield* store.save(state, root)
               return yield* new HerdrError({
@@ -481,6 +629,7 @@ export const waitWorkflow = (
                 kind,
                 artifactAfterDone,
                 pendingArtifact,
+                state.verify_format,
               )
               if (Result.isFailure(completionAfterDone)) {
                 return yield* completionAfterDone.failure
@@ -499,12 +648,7 @@ export const waitWorkflow = (
                 "herdr",
                 ...paneReadRecentArgs(paneId),
               ])
-              const paneOutputExit = yield* Effect.exit(
-                herdr.paneReadRecent(paneId),
-              )
-              const paneOutput = Exit.isSuccess(paneOutputExit)
-                ? paneOutputExit.value
-                : null
+              state.pending_recovery = "worker_exited"
               state.last_error = `${role} reported done without complete artifact ${pendingArtifact}`
               yield* store.save(state, root)
               return yield* new HerdrError({
@@ -515,7 +659,6 @@ export const waitWorkflow = (
                   artifact: pendingArtifact,
                   last_agent_status: lastStatus,
                   transcript_command: transcriptCommand,
-                  pane_output: paneOutput,
                   hint: `inspect the terminal pane with: ${transcriptCommand}`,
                 },
               })
@@ -545,6 +688,7 @@ export const waitWorkflow = (
                 if (!isCompleteArtifact(again, { requireVerdict })) {
                   shellOnlyPolls += 1
                   if (shellOnlyPolls >= DEAD_POLLS_NEEDED) {
+                    state.pending_recovery = "worker_exited"
                     state.last_error = `role pane shell-only without artifact ${pendingArtifact}`
                     yield* store.save(state, root)
                     return yield* new HerdrError({
@@ -564,21 +708,7 @@ export const waitWorkflow = (
           }
         }
 
-        if (now >= budgetEnd && now < deadline) {
-          const elapsed = Math.round((now - dispatchedAt) / 1000)
-          const remaining = Math.round((deadline - now) / 1000)
-          return ok(
-            `still waiting for ${pendingArtifact} (${elapsed}s elapsed, ${remaining}s before timeout)`,
-            {
-              pending: true,
-              artifact: pendingArtifact,
-              elapsed_s: elapsed,
-              remaining_s: remaining,
-              last_agent_status: lastStatus,
-            },
-            ["workflow_wait"],
-          )
-        }
+        if (now >= budgetEnd && now < deadline) return pendingResult(now)
 
         if (now >= deadline) {
           // Still working: extend once.
@@ -655,6 +785,7 @@ export const waitWorkflow = (
         yield* Effect.sleep(Math.min(poll, Math.max(0, budgetEnd - afterPolls)))
       }
 
+      state.pending_recovery = "timeout"
       state.last_error = `timeout waiting for ${pendingArtifact}`
       yield* store.save(state, root)
       // Report what the role ACTUALLY got, not what config allows. The

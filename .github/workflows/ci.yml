@@ -63,13 +63,21 @@ jobs:
       - name: Typecheck affected packages
         run: bunx nx affected -t typecheck
 
+      - name: Install Jujutsu for commit recovery tests
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew install jj
+          jj --version
+
       - name: Test affected packages
         if: matrix.os != 'windows-latest'
         run: bunx nx affected -t test
 
       - name: Test affected Windows packages
         if: matrix.os == 'windows-latest'
-        run: bunx nx affected -t test --exclude=apnea
+        timeout-minutes: 5
+        # Preserve the last test name if a native process stops responding.
+        run: bunx nx affected -t test --exclude=apnea --output-style=stream
 
       - name: Verify native Windows clipboard lifecycle
         if: matrix.os == 'windows-latest'
@@ -119,10 +127,20 @@ jobs:
         run: bun run compatibility:check
 
       - name: Install TUI test dependencies
-        run: brew install neovim tmux
+        run: brew install tmux
 
       - name: Set affected revisions
         uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
+
+      - name: Compare affected Vim edits with Homebrew Neovim
+        continue-on-error: true
+        run: |
+          brew install neovim
+          nvim --version
+          bunx nx affected -t parity
+
+      - name: Install reference Neovim
+        run: bun scripts/install-parity-neovim.ts
 
       - name: Run affected parity gates
         run: bunx nx affected -t parity

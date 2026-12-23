@@ -99,6 +99,10 @@ type Pending =
     }
 type Listener<T> = (value: T) => void
 
+export type SeekObservation = Pick<
+  RevisionedState,
+  "daemonInstanceId" | "revision"
+>
 export type MusicSessionClient = {
   readonly daemonInstanceId: string
   readonly negotiatedCapabilities: string[]
@@ -115,7 +119,10 @@ export type MusicSessionClient = {
   pause(): Promise<TransportResult>
   next(): Promise<TransportResult>
   previous(): Promise<TransportResult>
-  seek(positionMs: number): Promise<TransportResult>
+  seek(
+    positionMs: number,
+    observation?: SeekObservation,
+  ): Promise<TransportResult>
   artwork(identity: ArtworkIdentity): Promise<ArtworkResult>
   dispose(): void
 }
@@ -361,6 +368,7 @@ class Client implements MusicSessionClient {
   private request(
     action: TransportAction,
     positionMs?: number,
+    observation?: SeekObservation,
   ): Promise<TransportResult> {
     if (this.#disposed)
       return Promise.reject(
@@ -372,6 +380,31 @@ class Client implements MusicSessionClient {
       )
     if (this.#failure)
       return Promise.reject(new MusicSessionClientError(this.#failure))
+    // The server may be processing an earlier request on this socket.
+    const scoped =
+      action === "seek" && this.negotiatedCapabilities.includes("seek-revision")
+    if (
+      observation &&
+      (observation.daemonInstanceId !== this.daemonInstanceId ||
+        !Number.isSafeInteger(observation.revision) ||
+        observation.revision < 0 ||
+        observation.revision > (this.#state?.revision ?? -1))
+    )
+      return Promise.reject(
+        new MusicSessionClientError({
+          code: "INVALID_SEEK",
+          message: "This seek belongs to a previous playback session.",
+          retryable: false,
+        }),
+      )
+    if (scoped && !this.#state?.state.track)
+      return Promise.reject(
+        new MusicSessionClientError({
+          code: "INVALID_SEEK",
+          message: "No recording is playing.",
+          retryable: false,
+        }),
+      )
     const requestId = this.admitRequest()
     if (requestId instanceof MusicSessionClientError)
       return Promise.reject(requestId)
@@ -390,6 +423,12 @@ class Client implements MusicSessionClient {
             type: "transport",
             action,
             ...(positionMs === undefined ? {} : { positionMs }),
+            ...(scoped
+              ? {
+                  observedRevision:
+                    observation?.revision ?? this.#state!.revision,
+                }
+              : {}),
             requestId,
           }),
           (error) => {
@@ -486,7 +525,7 @@ class Client implements MusicSessionClient {
   previous() {
     return this.transport("previous")
   }
-  seek(positionMs: number) {
+  seek(positionMs: number, observation?: SeekObservation) {
     if (!Number.isSafeInteger(positionMs) || positionMs < 0)
       return Promise.reject(
         new MusicSessionClientError({
@@ -495,7 +534,7 @@ class Client implements MusicSessionClient {
           retryable: false,
         }),
       )
-    return this.transport("seek", positionMs)
+    return this.request("seek", positionMs, observation)
   }
   subscribeStatus(listener: Listener<ProviderStatus>) {
     if (this.#terminal || this.#disposed) return () => {}
@@ -1454,7 +1493,10 @@ export type ReconnectingMusicSessionClient = {
   pause(): Promise<TransportResult>
   next(): Promise<TransportResult>
   previous(): Promise<TransportResult>
-  seek(positionMs: number): Promise<TransportResult>
+  seek(
+    positionMs: number,
+    observation?: SeekObservation,
+  ): Promise<TransportResult>
   artwork(identity: ArtworkIdentity): Promise<ArtworkResult>
   /** Resolves only after the active generation and supervisor have stopped. */
   dispose(): Promise<void>
@@ -1712,10 +1754,10 @@ class ManagedMusicSessionClient implements ReconnectingMusicSessionClient {
   previous() {
     return this.#command("previous")
   }
-  seek(positionMs: number) {
+  seek(positionMs: number, observation?: SeekObservation) {
     const active = this.#active
     return active
-      ? active.client.seek(positionMs)
+      ? active.client.seek(positionMs, observation)
       : Promise.reject(this.#unavailable())
   }
   artwork(identity: ArtworkIdentity) {

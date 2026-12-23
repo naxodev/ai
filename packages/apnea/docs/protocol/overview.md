@@ -55,17 +55,17 @@ Follow the brief. Do not invent paths.
 
 ## Completion
 
-Machine channel: **artifact front-matter only**.
+Write a complete artifact with a header and a nonempty body. For example, a reviewer can approve the work with this file.
 
 ```yaml
 ---
 status: done
-verdict: APPROVED # or CHANGES_REQUIRED; omit for non-review artifacts
-rework: code # optional on code-review CHANGES_REQUIRED; code or phase_package
-nits: | # optional; never blocks alone
-  Consider renaming foo later.
+verdict: APPROVED
 ---
+The checks pass and the change matches the phase package.
 ```
+
+Use the [reviewer brief](../../briefs/reviewer.md) for requests to revise code or the phase package. Copy one example and replace the body with your findings. The parser treats inline comments as part of the value.
 
 Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane without artifact → escalate).
 
@@ -77,20 +77,30 @@ Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane w
 - `dispatch_role` derives round advancement only from that persisted target and consumes it when pending ownership is saved.
 - The deprecated `rework` dispatch parameter remains an assertion through 0.2.x. It grants authority only when migrating ambiguous version-1 planning or coding state.
 - Round increments **only** when the required target is dispatched on the same (phase, gate).
-- Crash / timeout / resume: after proving the prior pane is dead, explicitly dispatch the same kind with `redeliver=true`. It validates pending kind, role, phase, and round, then clears the same artifact without advancing the round. A live or ambiguous pane refuses. Manual/no-Herdr work has no pane proof, so the operator must explicitly request redelivery.
+- Crash / timeout / resume: after proving the prior pane is dead, explicitly dispatch the same kind with `redeliver=true`. It validates the pending kind, role, phase and round. If the reviewed inputs changed, it assigns a fresh review file. Other retries keep their existing target. The round stays the same. A live or ambiguous pane refuses. Manual/no-Herdr work has no pane proof, so the operator must explicitly request redelivery.
 - Pending ownership records `pending_delivery: manual | interactive`. The prepared save writes this before crossing `runInteractivePrompt`. The Herdr adapter saves the acquired pane identity before starting the harness or sending the task prompt. Interruption and uncertain delivery preserve ownership for recovery. Interactive null-pane ownership still refuses redelivery as ambiguous. Version-1 ownership without this field migrates to interactive only when a pane id is already recorded; legacy null-pane ownership remains ambiguous and refuses.
 - Before liveness checks or clear-before-dispatch, redelivery parses the pending artifact with the same acceptance rule as `workflow_wait`. `status: done` completes non-review artifacts; review artifacts also require `verdict: APPROVED | CHANGES_REQUIRED`, legal rework placement, schema-valid rework values, and a valid state transition. Accepted artifacts remain byte-identical and refuse with guidance to call `workflow_wait`. Malformed or incomplete artifacts continue to liveness validation.
+
+A rejected code review can report `progress: advanced` or `progress: stalled`. Without that assessment, an unchanged rejected tree indicates a stall. Apnea sends a stalled phase back to the planner once. A second stall requires a human scope decision. Reaching the configured cap always requires a human reset. A reset preserves the prior rejection and the round number.
+
+The CLI prints a runnable next command. JSON results expose one `legal_next` tool with `data.next` and any `data.next_args`. Pending work recommends wait. The plan’s `phase_count` selects the final `apnea commit --done` suggestion. A missing count prompts the operator to choose. A pending transaction always keeps its saved decision. A blocked review lists `data.human_next` instead of a model action.
 
 ## Resume
 
 1. Re-resolve panes by role label (respawn if needed).
 2. If expected artifact has valid front-matter → ingest and advance.
 3. Else report state; **offer** explicit `redeliver=true` after liveness checks — never auto-dispatch.
-4. Skip clean-tree check on resume.
+4. If a worker exits, disappears or times out, inspect the worker and follow `data.human_next`. The error includes a local inspection command for an exited pane. Apnea leaves transcript access to the operator.
+5. If a completed review cannot be checked within one wait call, retry once. Another exhausted call or an expired role deadline asks for a longer local wait. The review stays pending.
+6. Skip clean-tree check on resume.
 
 ## Commit
 
 - Orchestrator only.
+- Plan review records the plan and its current phase count at dispatch. If a review input changes before acceptance, `wait` keeps the old response as evidence. Stop the prior reviewer and follow the `--redeliver` command in `data.human_next`. The new review uses its own path. Restoring the old bytes cannot revive a refused verdict.
+- Code review records the candidate change, base and phase package. Approval also records the exact review artifact. Git uses the isolated index tree and full branch ref. Jujutsu uses the change ID, parent revisions and non-Apnea file changes.
+- Apnea checks these inputs before verification and before it saves a commit transaction. A change invalidates approval and sends the phase back to code review. Use `apnea dispatch code_review` after restoring any missing files. Older approvals without recorded inputs also need a fresh review. A saved transaction still resumes directly.
+- These checks detect drift in a trusted working copy. Workers can write repository files, including workflow state. The checks do not isolate workers.
 - `workflow_commit_phase` runs phase package verify commands; non-zero → refuse.
 - Commits are crash-recoverable transactions. After verification, the run
   prepares the commit and persists a durable `pending_commit` anchor in
@@ -106,4 +116,8 @@ Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane w
 
 ## Concurrency
 
-One run per repo. Existing `state.json` → resume or abandon only.
+One run per repo. Resume an existing run or use the human-facing abandon flow. A done run can instead be archived with `apnea finish` after worker termination is confirmed.
+
+Jujutsu may have several revisions with one change ID. Apnea resolves the working copy and its single parent to full commit IDs. It checks the prepared parent, transaction marker and product diff before advancing. It checks the final commit again after moving workflow files out of the changeset. The bookmark and history use this final commit ID. Apnea refuses ambiguous ancestry and leaves divergent siblings alone.
+
+Herdr 0.9.3 can acknowledge pane input without a response body. Apnea waits for the harness to report idle or done before sending its task pointer. After a silent acknowledgment, Apnea sends no duplicate input. If it cannot confirm acceptance, the artifact stays pending. Use `apnea wait` to check the result.

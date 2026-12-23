@@ -2,6 +2,7 @@
 import {
   baselineCapabilities,
   createReconnectingMusicSessionClient,
+  type ArtworkFetcher,
   type ArtworkIdentity as SessionArtworkIdentity,
   type ArtworkResult as SessionArtworkResult,
   type CommandResult,
@@ -15,6 +16,7 @@ import { compatibleArtworkDuration } from "./types.ts"
 import type {
   Artwork,
   ArtworkCompletionEvent,
+  ArtworkMode,
   ArtworkIdentity,
   ArtworkPresentationListener,
   SessionMedia,
@@ -56,6 +58,8 @@ export type SessionClientFactory = (
   signal?: AbortSignal,
 ) => Promise<ReconnectingMusicSessionClient>
 export type SessionSystemMediaOverrides = {
+  readonly artworkMode?: ArtworkMode
+  readonly fetch?: ArtworkFetcher
   readonly createClient?: SessionClientFactory
   readonly resolveArtworkDetails?: ArtworkResolver
   readonly now?: () => number
@@ -308,7 +312,23 @@ export function createSessionSystemMedia(
   overrides: SessionSystemMediaOverrides = {},
 ): SessionMedia {
   const factory = overrides.createClient ?? createOpenCodeSessionClient
-  const resolver = overrides.resolveArtworkDetails ?? resolveArtworkDetails
+  const mode = overrides.artworkMode ?? "catalog"
+  // A native-only view must never join a catalog job or reuse its result.
+  const keyFor = (identity: ArtworkIdentity) =>
+    mode === "native"
+      ? "native:" + artworkCacheKey(identity)
+      : artworkCacheKey(identity)
+  const resolver: ArtworkResolver =
+    overrides.resolveArtworkDetails ??
+    ((id, target, data, legacy, fetcher, signal) =>
+      resolveArtworkDetails(
+        id,
+        target,
+        data,
+        legacy,
+        mode === "native" ? null : (overrides.fetch ?? fetcher),
+        signal,
+      ))
   const now = overrides.now ?? Date.now
   const listeners = new Set<(event: SessionMediaEvent) => void>()
   const presentationListeners = new Set<ArtworkPresentationListener>()
@@ -400,7 +420,17 @@ export function createSessionSystemMedia(
     const nextIdentity = state?.state.track
       ? identityFromTrack(state.state.track)
       : null
-    let nextKey = nextIdentity ? artworkCacheKey(nextIdentity) : null
+    if (mode === "off" && state?.state.track)
+      return {
+        ...state.state,
+        track: {
+          ...state.state.track,
+          artwork: null,
+          artwork_loading: false,
+          artwork_disabled: true,
+        },
+      }
+    let nextKey = nextIdentity ? keyFor(nextIdentity) : null
     const retained = currentArtworkKey
       ? artworkCache.get(currentArtworkKey)
       : undefined
@@ -521,40 +551,65 @@ export function createSessionSystemMedia(
     return next
   }
 
+  // An installed client must receive every transport in click order. A seek
+  // captures its revision synchronously, so earlier controls must do so too.
+  const transport = async (
+    action: "play" | "pause" | "toggle" | "next" | "previous",
+  ) => {
+    const active = !disposed && client ? client : await activeClient()
+    await active[action]()
+  }
   return {
     async player() {
       await activeClient()
       return project(latest)
     },
     async refreshArtwork() {
+      if (mode === "off") return
       await activeClient()
       const track = latest?.state.track
       if (!track) return
-      const key = currentArtworkKey ?? artworkCacheKey(identityFromTrack(track))
-      const requestedKey = artworkCacheKey(identityFromTrack(track))
+      const key = currentArtworkKey ?? keyFor(identityFromTrack(track))
+      const requestedKey = keyFor(identityFromTrack(track))
       // Repeated refreshes join active work; no new slot or retry budget.
       if (artworkJobs.has(key) || artworkJobs.has(requestedKey)) return
       artworkCache.delete(key)
       artworkCache.delete(requestedKey)
       emit({ type: "snapshot", state: project(latest)! })
     },
-    async play() {
-      await (await activeClient()).play()
+    play: () => transport("play"),
+    toggle: () => transport("toggle"),
+    pause: () => transport("pause"),
+    next: () => transport("next"),
+    previous: () => transport("previous"),
+    seekObservation() {
+      if (
+        disposed ||
+        latestConnection?.type !== "connected" ||
+        !latest?.state.track
+      )
+        return
+      return {
+        daemonInstanceId: latest.daemonInstanceId,
+        revision: latest.revision,
+      }
     },
-    async toggle() {
-      await (await activeClient()).toggle()
-    },
-    async pause() {
-      await (await activeClient()).pause()
-    },
-    async next() {
-      await (await activeClient()).next()
-    },
-    async previous() {
-      await (await activeClient()).previous()
-    },
-    async seek(positionMs) {
-      await (await activeClient()).seek(positionMs)
+    async seek(positionMs, observation) {
+      // Bind the seek to the current client revision before any async handoff.
+      // A retained view while reconnecting cannot authorize a new seek.
+      if (
+        disposed ||
+        !client ||
+        latestConnection?.type !== "connected" ||
+        !latest?.state.track
+      )
+        return
+      if (
+        observation &&
+        observation.daemonInstanceId !== latest.daemonInstanceId
+      )
+        return
+      await client.seek(positionMs, observation)
     },
     subscribe(listener) {
       if (disposed) return () => {}

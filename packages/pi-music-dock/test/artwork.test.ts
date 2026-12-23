@@ -28,6 +28,7 @@ import {
 	BMP_BASE64,
 	JPEG_1X1_BASE64,
 	JPEG_1X1_BYTES,
+	isCatalogSearch,
 	PNG_1X1_BASE64,
 	PNG_1X1_BYTES,
 	PNG_HUGE_BASE64,
@@ -264,6 +265,16 @@ test("catalog matching requires exact title+artist, album when present, duration
 	).toBe(335_900);
 });
 
+test("mock catalog requests require the exact origin and search route", () => {
+	expect(isCatalogSearch("https://itunes.apple.com/search?term=song")).toBe(
+		true,
+	);
+	expect(
+		isCatalogSearch("https://example.invalid/?next=itunes.apple.com/search"),
+	).toBe(false);
+	expect(isCatalogSearch("https://itunes.apple.com/other")).toBe(false);
+});
+
 test("catalog image URL allowlist rejects foreign hosts and non-HTTPS", () => {
 	// Why: only Apple CDN hosts are trusted for cover bytes.
 	expect(
@@ -438,6 +449,39 @@ test("native success avoids the catalog entirely", async () => {
 	expect(catalogHits).toBe(0);
 });
 
+test.each([true, false])(
+	"an id-less nowplaying-cli track can use only the permitted catalog fallback (%s)",
+	async (catalog) => {
+		const identity = trackArtworkIdentity({
+			id: "",
+			uri: "system:now:Video%20Club",
+			name: target.title,
+			artists: target.artist,
+			album: target.album,
+			duration_ms: target.duration_ms,
+		});
+		let native = 0;
+		let requests = 0;
+		const result = await resolveArtworkPresentation({
+			identity,
+			catalog,
+			signal: new AbortController().signal,
+			loadNative: async () => {
+				native++;
+				return { type: "stale" };
+			},
+			fetch: async (url) => {
+				requests++;
+				return isCatalogSearch(url)
+					? Response.json({ results: [exactHit()] })
+					: new Response(PNG_1X1_BYTES);
+			},
+		});
+		expect(native).toBe(0);
+		expect(requests).toBe(catalog ? 2 : 0);
+		expect(result.kind).toBe(catalog ? "ready" : "unavailable");
+	},
+);
 test("stale native artwork does not query the catalog", async () => {
 	// Why: stale means the daemon rejected an obsolete identity. A fallback fetch
 	// would spend network work for a track that is no longer authoritative.
@@ -479,7 +523,7 @@ test("native JPEG falls back to a catalog PNG compatible with Kitty rendering", 
 		loadNative: async () => ({ type: "available", base64: jpeg }),
 		fetch: async (input) => {
 			const href = String(input);
-			if (href.includes("itunes.apple.com/search")) {
+			if (isCatalogSearch(href)) {
 				catalogHits++;
 				return jsonResponse({ results: [exactHit()] });
 			}
@@ -516,10 +560,10 @@ test("provider failure and too-large native results use exact catalog match", as
 
 	const makeFetch = (): ArtworkFetcher => async (input) => {
 		const href = String(input);
-		if (href.includes("itunes.apple.com/search")) {
+		if (isCatalogSearch(href)) {
 			return jsonResponse({ results: [exactHit()] });
 		}
-		if (href.includes("mzstatic.com")) {
+		if (new URL(href).origin === "https://is1-ssl.mzstatic.com") {
 			return bytesResponse(PNG_1X1_BYTES);
 		}
 		throw new Error(`unexpected fetch ${href}`);
@@ -571,7 +615,7 @@ test("native huge dimensions fall back to catalog once without looping", async (
 	};
 	const fetch: ArtworkFetcher = async (input) => {
 		const href = String(input);
-		if (href.includes("itunes.apple.com/search")) {
+		if (isCatalogSearch(href)) {
 			catalogHits++;
 			return jsonResponse({ results: [exactHit()] });
 		}
@@ -601,7 +645,7 @@ test("native huge dimensions fall back to catalog once without looping", async (
 		loadNative: async () => ({ type: "available", base64: PNG_HUGE_BASE64 }),
 		fetch: async (input) => {
 			const href = String(input);
-			if (href.includes("itunes.apple.com/search")) {
+			if (isCatalogSearch(href)) {
 				catalogHits++;
 				return jsonResponse({ results: [exactHit()] });
 			}
@@ -617,7 +661,7 @@ test("mismatched catalog metadata is rejected even when a cover URL exists", asy
 	// Why: accepting the first search hit would show the wrong album art.
 	const fetch: ArtworkFetcher = async (input) => {
 		const href = String(input);
-		if (href.includes("itunes.apple.com/search")) {
+		if (isCatalogSearch(href)) {
 			return jsonResponse({
 				results: [
 					{
@@ -654,7 +698,7 @@ test("abort during catalog fallback yields unavailable and stops further work", 
 	let imageFetches = 0;
 	const fetch: ArtworkFetcher = async (input) => {
 		const href = String(input);
-		if (href.includes("itunes.apple.com/search")) {
+		if (isCatalogSearch(href)) {
 			controller.abort();
 			return jsonResponse({ results: [exactHit()] });
 		}
@@ -682,7 +726,7 @@ test("current live track-style metadata resolves through catalog", async () => {
 	// pi-tui Image when the catalog has an exact match with safe dimensions.
 	const fetch: ArtworkFetcher = async (input) => {
 		const href = String(input);
-		if (href.includes("itunes.apple.com/search")) {
+		if (isCatalogSearch(href)) {
 			return jsonResponse({ results: [exactHit()] });
 		}
 		if (href.includes("300x300")) return bytesResponse(PNG_1X1_BYTES);

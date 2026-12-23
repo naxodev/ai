@@ -11,6 +11,9 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 import {
+	baselineCapabilities,
+	resolveArtworkMode,
+	type ArtworkMode,
 	createReconnectingMusicSessionClient,
 	type ArtworkIdentity,
 	type MusicSessionConnectionLifecycle,
@@ -62,6 +65,7 @@ type ClientFactory = (
 ) => Promise<ReconnectingMusicSessionClient>;
 
 type LiveSession = {
+	readonly artworkMode: ArtworkMode;
 	readonly id: symbol;
 	active: boolean;
 	readonly ui: ExtensionContext["ui"];
@@ -140,6 +144,10 @@ export function createMusicDock(
 		...overrides,
 	};
 	let currentSession: LiveSession | null = null;
+	pi.registerFlag?.("music-artwork", {
+		type: "string",
+		description: "Artwork source: catalog (default), native, or off.",
+	});
 
 	const isLive = (session: LiveSession) =>
 		session.active && currentSession === session;
@@ -246,6 +254,7 @@ export function createMusicDock(
 		client: ReconnectingMusicSessionClient,
 		identity: ArtworkIdentity,
 	) => {
+		if (session.artworkMode === "off") return;
 		const fence = artworkFenceKey(identity);
 		abortArtwork(session);
 		const generation = ++session.artworkGeneration;
@@ -261,6 +270,7 @@ export function createMusicDock(
 			identity,
 			loadNative: () => client.artwork(identity),
 			fetch: deps.fetch,
+			catalog: session.artworkMode === "catalog",
 			signal: controller.signal,
 		}).then(
 			(presentation) => {
@@ -283,6 +293,7 @@ export function createMusicDock(
 	};
 
 	const syncArtwork = (session: LiveSession, player: PlayerState) => {
+		if (session.artworkMode === "off") return;
 		const track = player.track;
 		if (!track) {
 			clearArtwork(session);
@@ -552,19 +563,27 @@ export function createMusicDock(
 
 	const focusSidebar = (session: LiveSession) => {
 		if (!isLive(session) || !session.overlayHandle) return;
-		if (session.userHidden) {
-			session.userHidden = false;
-			session.overlayHandle.setHidden(false);
-		}
+		const wasHidden = session.userHidden;
+		session.userHidden = false;
+		// Pi ignores focus requests on hidden overlays. Expand first and check
+		// the handle before telling the panel that it owns keyboard input.
 		session.focused = true;
-		pushSidebar(session, { focused: true, hiddenByUser: false });
+		applyVisibility(session);
 		try {
 			session.overlayHandle.focus();
+			session.focused = session.overlayHandle.isFocused();
 		} catch {
-			// ignore
+			session.focused = false;
 		}
-		// Focus expands a streaming-collapsed panel for keyboard transport.
-		applyVisibility(session);
+		if (!session.focused) {
+			session.userHidden = wasHidden;
+			applyVisibility(session);
+			session.ui.notify(
+				`Music panel could not take focus. Use a terminal at least ${SIDEBAR_MIN_COLS} columns wide.`,
+				"info",
+			);
+		}
+		pushSidebar(session);
 	};
 
 	const toggleSidebar = (session: LiveSession) => {
@@ -730,7 +749,12 @@ export function createMusicDock(
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.mode !== "tui" || !ctx.hasUI) return;
 		await shutdown(currentSession);
+		const artworkMode = resolveArtworkMode(
+			pi.getFlag?.("music-artwork"),
+			process.env.NAXODEV_MUSIC_ARTWORK,
+		);
 		const session: LiveSession = {
+			artworkMode,
 			id: Symbol(),
 			active: true,
 			ui: ctx.ui,
@@ -754,7 +778,7 @@ export function createMusicDock(
 			hostMounted: false,
 			userHidden: false,
 			focused: false,
-			artwork: { kind: "empty" },
+			artwork: { kind: artworkMode === "off" ? "off" : "empty" },
 			artworkFence: undefined,
 			artworkGeneration: 0,
 			artworkAbort: undefined,
@@ -772,7 +796,7 @@ export function createMusicDock(
 		const options: ReconnectingMusicSessionClientOptions = {
 			clientId: `pi-music-dock-${++clientSequence}`,
 			hostKind: "pi",
-			capabilities: ["state-replay", "transport", "native-artwork"],
+			capabilities: [...baselineCapabilities],
 			signal: session.acquisitionAbort.signal,
 		};
 		session.acquisition = Promise.resolve()

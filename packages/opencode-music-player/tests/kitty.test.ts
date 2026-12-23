@@ -105,6 +105,28 @@ describe("Kitty graphics commands", () => {
     })
   })
 
+  test("hosts without writeOut queue all PNG chunks as a single native session write", () => {
+    withEnv({ TMUX: undefined, HERDR_ENV: undefined }, () => {
+      const commands = kittyDisplayPng("A".repeat(5_000), 42, 3, 5, 0, 12)
+      const writes: Uint8Array[] = []
+      const nativeSession = {
+        write(data: Uint8Array) {
+          writes.push(data)
+          return true
+        },
+      }
+
+      expect(writeGraphics({ nativeSession } as never, commands)).toBe(true)
+      expect(writes).toHaveLength(1)
+      expect(new TextDecoder().decode(writes[0])).toBe(commands.join(""))
+    })
+  })
+
+  test("a full native queue must not hide the fallback or commit a missing placement", () => {
+    const renderer = { nativeSession: { write: () => false } }
+    expect(writeGraphics(renderer as never, "graphics")).toBe(false)
+  })
+
   test("accepts a queued transaction when the host reports stream backpressure", () => {
     const { writes, renderer } = fakeRenderer(false)
 

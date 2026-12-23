@@ -1,17 +1,17 @@
 {
   "host": {
     "package": "@opencode/cli",
-    "version": "2.0.30",
-    "effect": "4.0.1",
+    "version": "2.6.7",
+    "effect": "4.1.0",
     "binary": "opencode"
   },
   "peerDependencies": {
-    "@opentui/core": "0.5.17",
-    "@opentui/solid": "0.5.17"
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.0.30",
-    "@opencode/theme": "2.0.30",
-    "solid-js": "1.9.15"
+    "@opencode/plugin": "2.6.7",
+    "@opencode/theme": "2.6.7",
+    "solid-js": "1.9.17"
   }
 }

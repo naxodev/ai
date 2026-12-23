@@ -189,6 +189,42 @@ describe("RunStore (fake FileSystem)", () => {
     },
   )
 
+  itEffect(
+    "saving an unreadable transaction cannot replace the last recoverable state",
+    () => {
+      const root = "/proj"
+      const { layer } = withFake({
+        [statePath(root)]: JSON.stringify(sampleState),
+      })
+      return Effect.gen(function* () {
+        const store = yield* RunStore
+        const result = yield* Effect.result(
+          store.save(
+            {
+              ...sampleState,
+              step: "committing",
+              vcs: "git",
+              pending_commit: {
+                backend: "git",
+                id: "transaction",
+                message: "work",
+                phase_index: 1,
+                verify_log: ".apnea/verify.log",
+                no_remaining_phases: false,
+                parent_commit: "a".repeat(40),
+                tree_id: "b".repeat(40),
+                branch: "refs/heads/main",
+              },
+            },
+            root,
+          ),
+        )
+        expectFailure(result, "ConfigError")
+        expect((yield* store.require(root)).step).toBe("planning")
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
   itEffect("save writes trailing newline", () => {
     const root = "/proj"
     const { fake, layer } = withFake()
@@ -209,12 +245,12 @@ describe("RunStore (fake FileSystem)", () => {
     })
     return Effect.gen(function* () {
       const store = yield* RunStore
-      const bak = yield* store.abandon(root)
+      const bak = yield* store.archive(root, "abandoned")
       expect(bak).toContain("state.json.abandoned.")
       expect(fake.files.has(statePath(root))).toBe(false)
       expect(fake.files.has(bak)).toBe(true)
 
-      const exit = yield* Effect.exit(store.abandon(root))
+      const exit = yield* Effect.exit(store.archive(root, "abandoned"))
       expect(Exit.isFailure(exit)).toBe(true)
     }).pipe(Effect.provide(layer))
   })
@@ -225,7 +261,7 @@ describe("RunStore (fake FileSystem)", () => {
     const { fake, layer } = withFake({ [p]: "{not valid json" })
     return Effect.gen(function* () {
       const store = yield* RunStore
-      const bak = yield* store.abandon(root)
+      const bak = yield* store.archive(root, "abandoned")
       expect(bak).toContain("state.json.abandoned.")
       expect(fake.files.has(p)).toBe(false)
       expect(fake.files.has(bak)).toBe(true)

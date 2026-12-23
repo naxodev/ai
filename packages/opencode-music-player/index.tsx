@@ -1,12 +1,20 @@
 /** @jsxImportSource @opentui/solid */
+import {
+  sameTrackIdentity,
+  retainTrackIdentity,
+  type SeekObservation,
+  resolveArtworkMode,
+} from "@naxodev/music-core"
 import { Plugin } from "@opencode/plugin/tui"
 import { createSessionSystemMedia, openNowPlayingApp } from "./system-media.ts"
 import {
   isMac,
+  type ArtworkMode,
   mergeArtworkCompletion,
   mergePlayerSnapshot,
   presentationDuration,
   type SessionMedia,
+  type Track,
 } from "./types.ts"
 import {
   CompactPlayer,
@@ -18,6 +26,8 @@ import {
 type Context = Plugin.Context
 type SessionStore = UiState & { loadingOwners?: string[] }
 type SeekIntent = {
+  readonly track: Track
+  observation: SeekObservation | undefined
   positionMs: number
   resolves: Array<() => void>
 }
@@ -36,7 +46,7 @@ export type Controller = {
 }
 
 export type ControllerDependencies = {
-  createSessionMedia: () => SessionMedia
+  createSessionMedia: (options: { artworkMode: ArtworkMode }) => SessionMedia
 }
 
 /**
@@ -72,8 +82,14 @@ export function createController(
   context: Context,
   dependencies: ControllerDependencies = controllerDependencies,
 ): Controller {
+  const mode = resolveArtworkMode(
+    context.options?.artwork,
+    process.env.NAXODEV_MUSIC_ARTWORK,
+  )
   const [session, setSessionStore] = context.storage.memory<SessionStore>(
-    "music-player.session.v6",
+    mode === "catalog"
+      ? "music-player.session.v6"
+      : `music-player.session.v6.${mode}`,
     {
       initial: {
         loading: false,
@@ -83,6 +99,11 @@ export function createController(
       },
     },
   )
+  // Artwork space is a session preference even before the first track arrives.
+  if (mode === "off" && !session.artworkDisabled)
+    setSessionStore((draft) => {
+      draft.artworkDisabled = true
+    })
   const sessionListeners = new Set<(session: SessionStore) => void>()
   const setSession = (update: (draft: SessionStore) => void) => {
     setSessionStore(update)
@@ -95,7 +116,7 @@ export function createController(
     }
   }
   const loadingOwner = crypto.randomUUID()
-  const media = dependencies.createSessionMedia()
+  const media = dependencies.createSessionMedia({ artworkMode: mode })
   let disposed = false
   let lifecycleGeneration = 0
   let eventDisposer: (() => void) | null = null
@@ -108,6 +129,7 @@ export function createController(
   let receivedSnapshot = false
   let activeSeek: SeekIntent | null = null
   let latestSeek: SeekIntent | null = null
+  let recording: Track | null = null
   const pending = new Set<() => void>()
   const isActive = () => !disposed
 
@@ -193,11 +215,16 @@ export function createController(
     })
   }
 
+  const cancelQueuedSeek = () => {
+    const queued = latestSeek
+    latestSeek = null
+    queued?.resolves.splice(0).forEach((resolve) => resolve())
+  }
   const runSeek = (intent: SeekIntent) => {
     activeSeek = intent
     // runCommand owns transport errors and disposal settles queued callers.
     runCommand(
-      () => media.seek(intent.positionMs),
+      () => media.seek(intent.positionMs, intent.observation),
       () => {
         if (activeSeek !== intent) return
         activeSeek = null
@@ -205,8 +232,20 @@ export function createController(
         intent.resolves = []
         const next = latestSeek
         latestSeek = null
-        if (isActive() && next) runSeek(next)
-        else next?.resolves.splice(0).forEach((resolve) => resolve())
+        if (!next) return
+        const track = session.player?.track
+        const position = seekTarget(
+          next.positionMs,
+          presentationDuration(track),
+        )
+        if (
+          isActive() &&
+          track &&
+          sameTrackIdentity(next.track, track) &&
+          position !== null
+        )
+          runSeek({ ...next, positionMs: position })
+        else next.resolves.splice(0).forEach((resolve) => resolve())
       },
     ).catch((error) => {
       console.error("Failed to start music seek", error)
@@ -232,24 +271,48 @@ export function createController(
   // Each click toggles daemon state at dequeue time, including rapid clicks.
   const playPause = () => runCommand(() => media.toggle())
 
+  let navigating = 0
+  const navigate = (command: () => Promise<unknown>) => {
+    if (!isActive()) return Promise.resolve()
+    cancelQueuedSeek()
+    navigating++
+    return runCommand(command, () => {
+      navigating--
+    })
+  }
+
   const seek = (positionMs: number) => {
+    if (navigating > 0) return Promise.resolve()
     const target = seekTarget(
       positionMs,
       presentationDuration(session.player?.track),
     )
-    if (!session.player?.track || target === null || !isActive())
-      return Promise.resolve()
+    const track = session.player?.track
+    if (!track || target === null || !isActive()) return Promise.resolve()
+    const observation = media.seekObservation?.()
+    if (media.seekObservation && !observation) return Promise.resolve()
     return new Promise<void>((resolve) => {
       if (activeSeek) {
         if (latestSeek) {
           latestSeek.positionMs = target
+          latestSeek.observation = observation
           latestSeek.resolves.push(resolve)
         } else {
-          latestSeek = { positionMs: target, resolves: [resolve] }
+          latestSeek = {
+            track: { ...track, artwork: null },
+            observation,
+            positionMs: target,
+            resolves: [resolve],
+          }
         }
         return
       }
-      runSeek({ positionMs: target, resolves: [resolve] })
+      runSeek({
+        track: { ...track, artwork: null },
+        observation,
+        positionMs: target,
+        resolves: [resolve],
+      })
     })
   }
 
@@ -257,6 +320,17 @@ export function createController(
     if (!isActive()) return
     if (event?.type === "snapshot") {
       receivedSnapshot = true
+      const next = event.state.track
+      if (
+        latestSeek &&
+        (!next ||
+          !sameTrackIdentity(latestSeek.track, next) ||
+          (recording && !sameTrackIdentity(recording, next)))
+      )
+        cancelQueuedSeek()
+      recording = next
+        ? retainTrackIdentity(recording, { ...next, artwork: null })
+        : null
       setSession((draft) => {
         draft.player = mergePlayerSnapshot(draft.player, event.state)
       })
@@ -268,9 +342,9 @@ export function createController(
       // takes precedence over provider status, and clearing it restores the
       // latest daemon lifecycle state without requiring a repeated event.
       setLifecycleError(event.message, event.source)
-      if (event.message !== null && latestSeek) {
-        latestSeek.resolves.splice(0).forEach((resolve) => resolve())
-        latestSeek = null
+      if (event.message !== null) {
+        cancelQueuedSeek()
+        if (event.source === "connection") recording = null
       }
     }
   })
@@ -316,8 +390,8 @@ export function createController(
     },
     playPause,
     seek,
-    next: () => runCommand(() => media.next()),
-    prev: () => runCommand(() => media.previous()),
+    next: () => navigate(() => media.next()),
+    prev: () => navigate(() => media.previous()),
     dispose() {
       if (disposed) return
       disposed = true
@@ -326,8 +400,7 @@ export function createController(
       eventDisposer = null
       presentationDisposer?.()
       presentationDisposer = null
-      latestSeek?.resolves.splice(0).forEach((resolve) => resolve())
-      latestSeek = null
+      cancelQueuedSeek()
       activeSeek?.resolves.splice(0).forEach((resolve) => resolve())
       activeSeek = null
       for (const resolve of [...pending]) settle(resolve)

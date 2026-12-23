@@ -25,7 +25,13 @@ export type CharacterFind = {
   target: string
 }
 export type TextObject =
-  "word" | "paren" | "brace" | "bracket" | "double-quote" | "single-quote"
+  | "word"
+  | "paren"
+  | "brace"
+  | "bracket"
+  | "double-quote"
+  | "single-quote"
+  | "fence"
 
 const enterKeys = new Set<EnterKey>(["i", "a", "A", "I", "o", "O"])
 const MAX_COUNT = 999
@@ -48,6 +54,7 @@ export type PendingCommand =
       operator: Operator
       count: number
       motionCount: number
+      explicitCount?: boolean
       prefix: "g" | "inner" | "around" | null
     }
 
@@ -59,6 +66,7 @@ export type VisualState = {
 export type VisualShape = {
   graphemes: number
   lines: number
+  /** Exclusive end column relative to the first selected grapheme. */
   endColumn: number
   linewise: boolean
 }
@@ -210,6 +218,7 @@ function findForKey(key: string): Omit<CharacterFind, "target"> | null {
 }
 
 function textObjectForKey(key: string): TextObject | null {
+  if (key === "f") return "fence"
   if (key === "w") return "word"
   if (key === "(") return "paren"
   if (key === "{") return "brace"
@@ -386,10 +395,12 @@ function transitionNormal(state: VimState, key: string): Transition {
         actions: [{ type: "operator-line", operator: nextOperator, count }],
       }
     }
+    const explicitCount = hasCount(state)
     const count = takeCount(state)
     state.pending = {
       type: "operator",
       operator: nextOperator,
+      explicitCount,
       count,
       motionCount: 0,
       prefix: null,
@@ -453,6 +464,12 @@ function transitionNormal(state: VimState, key: string): Transition {
     if (isMotionKey(key)) {
       const operator = state.pending.operator
       const percentage = key === "%" && hasCount(state)
+      // A numbered G has the same destination as numbered gg. Preserve a
+      // typed 1 before takeCount folds it into the implicit count.
+      const motion =
+        key === "G" && (state.pending.explicitCount || hasCount(state))
+          ? "gg"
+          : key
       const count = multiplyCounts(state.pending.count, takeCount(state))
       clearPending(state)
       return {
@@ -461,7 +478,7 @@ function transitionNormal(state: VimState, key: string): Transition {
           {
             type: "operator-motion",
             operator,
-            key,
+            key: motion,
             count,
             ...(percentage ? { percentage: true } : {}),
           },
@@ -504,7 +521,7 @@ function transitionNormal(state: VimState, key: string): Transition {
       actions: [
         {
           type: "motion",
-          key,
+          key: key === "G" && hasCount(state) ? "gg" : key,
           count: takeCount(state),
           ...(percentage ? { percentage: true } : {}),
         },
@@ -690,7 +707,7 @@ function transitionVisual(state: VimState, key: string): Transition {
       actions: [
         {
           type: "motion",
-          key,
+          key: key === "G" && hasCount(state) ? "gg" : key,
           count: takeCount(state),
           ...(percentage ? { percentage: true } : {}),
         },

@@ -40,6 +40,12 @@ Rapid activations remain separate queued commands. Two successful toggles with n
 
 Command acknowledgements settle loading and error feedback. Hosts update playback presentation from revisioned state snapshots, not from acknowledgements or local click counts. A failed toggle does not project a successful state change. Disconnected commands fail rather than replaying after reconnect. Explicit `play()` and `pause()` remain available for callers that need a specific action.
 
+### Seek ownership
+
+Clients and servers that negotiate `seek-revision` attach the last observed playback revision to each seek. A host with a local queue can pass the observed `daemonInstanceId` and `revision` as the second argument to `seek`. The client rejects stale daemon identities. The daemon rejects requests from before the current recording began, including requests delayed on a socket behind a skip. New progress samples and metadata updates for the same song keep earlier seeks valid. A legacy peer can still seek without a revision, with checks starting when the daemon receives the command.
+
+The daemon checks the recording again before issuing a queued seek. A track change rejects a stale request with `INVALID_SEEK`. An acknowledgment for a seek already sent to the provider cannot move the new track's displayed position. Provider commands already issued cannot be recalled.
+
 ### Host-side catalog artwork
 
 `acquireCatalogArtwork(target, options)` runs in the host process. It returns bounded image bytes and matched duration, or an `unavailable`, `exhausted`, or `aborted` outcome. It does not modify daemon playback state, decode images, or cache presentation.
@@ -52,7 +58,7 @@ Image requests require HTTPS `.mzstatic.com` URLs without credentials or nondefa
 
 Retries and physical job release await response and reader cancellation, including asynchronous cleanup. A stalled cleanup retains its job slot beyond the cancellation deadline instead of allowing replacement work to exceed the concurrency bound. Cleanup rejection settles ownership without replacing the original acquisition outcome.
 
-The `fetch` option supports controlled acquisition tests. `retryDelayMs` can reduce the base delay from 500ms, including zero; invalid or larger values cannot expand the budget. `format: "png"` requests a PNG catalog URL for Pi. Hosts still validate the actual format and decoded dimensions before rendering.
+The catalog defaults to 300 px. OpenCode requests `size: 600` for high-density sidebars. The `fetch` option supports controlled acquisition tests. `retryDelayMs` can reduce the base delay from 500ms, including zero; invalid or larger values cannot expand the budget. `format: "png"` requests a PNG catalog URL for Pi. Hosts still validate the actual format and decoded dimensions before rendering.
 
 OpenCode retains its 32 active jobs, 32 deferred keys, and 32 settled cache entries per module instance. Equal recording work is shared between its views. The last interested view aborts obsolete work, but the job keeps its slot until its resolver settles. Pi owns one current artwork generation per live session. Both hosts suppress automatic retries after a settled outcome and expose `/music-artwork` to start a fresh bounded acquisition for the same track. Repeated refreshes during active work share that work.
 

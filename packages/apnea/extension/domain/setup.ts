@@ -125,11 +125,13 @@ export function detectionNotes(has: Detected): string[] {
   const missing: string[] = []
   if (!has.claude && !has.codex) {
     missing.push(
-      "no claude/codex — planner/reviewer bound to pi-default (edit global profiles to change)",
+      "No Claude or Codex executable found. New planner and reviewer bindings default to pi-default.",
     )
   }
   if (!has.herdr) {
-    missing.push("herdr not on PATH — pane launch will fail until installed")
+    missing.push(
+      "Herdr is missing from PATH. Use manual dispatch outside Herdr or install it for pane automation.",
+    )
   }
   if (!has.jj && !has.git) {
     missing.push("neither jj nor git on PATH — commits will refuse")

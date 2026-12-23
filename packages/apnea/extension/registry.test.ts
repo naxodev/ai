@@ -15,6 +15,9 @@ describe("OPERATIONS", () => {
       "abandon",
       "commit",
       "dispatch",
+      "doctor",
+      "finish",
+      "history",
       "reset-rounds",
       "setup",
       "start",
@@ -42,9 +45,10 @@ describe("OPERATIONS", () => {
     expect(findByVerb("reset-rounds")?.tool).toBeNull()
   })
 
-  test("abandon and reset-rounds are humanOnly operations", () => {
+  test("archiving and reset-rounds stay human-only", () => {
     expect(OPERATIONS.filter((o) => o.humanOnly).map((o) => o.verb)).toEqual([
       "abandon",
+      "finish",
       "reset-rounds",
     ])
   })

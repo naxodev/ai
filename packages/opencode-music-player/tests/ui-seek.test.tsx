@@ -91,33 +91,41 @@ test("CompactPlayer seeks within its local eighty-percent region", async () => {
   }
 })
 
-test("SidebarPlayer seeks through its visible progress bar", async () => {
-  const seeks: number[] = []
-  const app = await testRender(
-    () => (
-      <SidebarPlayer
-        context={{ theme } as any}
-        state={state}
-        onPlayPause={() => {}}
-        onNext={() => {}}
-        onPrev={() => {}}
-        onSeek={(position) => seeks.push(position)}
-      />
-    ),
-    { width: 40, height: 30 },
-  )
-  const bar = app.renderer.root.findDescendantById(
-    "music-sidebar-seek",
-  ) as BoxRenderable
+test.each([true, false])(
+  "SidebarPlayer seeks through the visible bar (artwork disabled=%s)",
+  async (artworkDisabled) => {
+    const seeks: number[] = []
+    const app = await testRender(
+      () => (
+        <SidebarPlayer
+          context={{ theme } as any}
+          state={{ ...state, artworkDisabled }}
+          onPlayPause={() => {}}
+          onNext={() => {}}
+          onPrev={() => {}}
+          onSeek={(position) => seeks.push(position)}
+        />
+      ),
+      { width: 40, height: 30 },
+    )
+    const bar = app.renderer.root.findDescendantById(
+      "music-sidebar-seek",
+    ) as BoxRenderable
 
-  try {
-    await app.waitFor(() => bar.width === 24)
-    await app.mockMouse.click(bar.x + 12, bar.y)
-    expect(seeks).toEqual([52_174])
-  } finally {
-    app.renderer.destroy()
-  }
-})
+    try {
+      // A fixed width is available before the first layout or mouse hit map.
+      const frame = await app.waitForFrame((frame) => frame.includes("●"))
+      const rows = frame.split("\n")
+      const y = rows.findIndex((line) => line.includes("●"))
+      const x = rows[y]!.indexOf("●")
+      expect([bar.screenX, bar.screenY, bar.width]).toEqual([x, y, 24])
+      await app.mockMouse.click(x + 12, y)
+      expect(seeks).toEqual([52_174])
+    } finally {
+      app.renderer.destroy()
+    }
+  },
+)
 
 test("catalog duration keeps the seek bar mounted when playback snapshots omit duration", async () => {
   const [current, setCurrent] = createStore({

@@ -276,6 +276,7 @@ test("artwork preserves authority, shares in-flight work, retries failures, and 
         yield* Effect.yieldNow
         expect(yield* Ref.get(provider.artworkCalls)).toBe(1)
 
+        // The test clock keeps the reconciliation timer out of this sequence.
         // Artwork never enters the command lane and a later authoritative
         // state invalidates both joined callers when the read completes.
         yield* coordinator.submit("play")
@@ -319,7 +320,7 @@ test("artwork preserves authority, shares in-flight work, retries failures, and 
         })
         expect(yield* Ref.get(provider.artworkCalls)).toBe(5)
       }).pipe(Effect.provide(graph(provider, 128, 1))),
-    ),
+    ).pipe(Effect.provide(TestClock.layer())),
   )
 })
 
@@ -548,6 +549,93 @@ test("commands are globally FIFO and toggle resolves when dequeued", async () =>
   )
 })
 
+test("a coalesced stop and replay invalidates the old revision while progress alone preserves it", async () => {
+  const provider = await fixture()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const coordinator = yield* MusicSessionCoordinator
+        yield* awaitSubscription(provider)
+        yield* initialSample(provider)
+        const updates = yield* subscribeStates(coordinator)
+        const observe = (playing: boolean, progress_ms: number) =>
+          snapshot(provider, {
+            ...emptyPlayer(),
+            track: playing ? track("replay") : null,
+            progress_ms,
+          }).pipe(Effect.andThen(Queue.take(updates)))
+        yield* observe(true, 1000)
+        const first = yield* coordinator.current()
+        yield* observe(false, 0)
+        yield* observe(true, 1000)
+        const replay = yield* coordinator.current()
+        yield* observe(true, 1200)
+        expect(
+          yield* Effect.result(
+            coordinator.submit("seek", 8000, first.revision),
+          ),
+        ).toMatchObject({ _tag: "Failure", failure: { code: "INVALID_SEEK" } })
+        expect(yield* Ref.get(provider.calls)).toHaveLength(0)
+        yield* coordinator.submit("seek", 3000, replay.revision)
+        expect(yield* Ref.get(provider.calls)).toEqual([
+          { action: "seek", positionMs: 3000 },
+        ])
+      }).pipe(Effect.provide(graph(provider))),
+    ),
+  )
+})
+
+test("idle playback refuses seeks without calling the provider or projecting progress", async () => {
+  const provider = await fixture()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const coordinator = yield* MusicSessionCoordinator
+        yield* awaitSubscription(provider)
+        yield* initialSample(provider)
+        const result = yield* Effect.result(coordinator.submit("seek", 100))
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: { code: "INVALID_SEEK" },
+        })
+        expect(yield* Ref.get(provider.calls)).toEqual([])
+        expect((yield* coordinator.current()).state.progress_ms).toBe(0)
+      }).pipe(Effect.provide(graph(provider))),
+    ),
+  )
+})
+
+test("sparse snapshots cannot obscure an artist change between seek and projection", async () => {
+  const provider = await fixture()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const coordinator = yield* MusicSessionCoordinator
+        yield* awaitSubscription(provider)
+        yield* initialSample(provider)
+        const updates = yield* subscribeStates(coordinator)
+        const sample = (artists: string) =>
+          snapshot(provider, {
+            ...emptyPlayer(),
+            progress_ms: 100,
+            track: { ...track("Song")!, artists },
+          }).pipe(Effect.andThen(Queue.take(updates)))
+        yield* sample("Alice")
+        yield* sample("")
+        yield* provider.blockTransport
+        const active = yield* coordinator
+          .submit("seek", 5000)
+          .pipe(Effect.forkScoped)
+        yield* Queue.take(provider.transportStarts)
+        yield* sample("Bob")
+        yield* provider.releaseTransport
+        yield* Fiber.join(active)
+        expect((yield* coordinator.current()).state.progress_ms).toBe(100)
+      }).pipe(Effect.provide(graph(provider))),
+    ),
+  )
+})
+
 test("optimistic seek projects over the current provider snapshot", async () => {
   const provider = await fixture()
   await Effect.runPromise(
@@ -678,7 +766,7 @@ test("samples started before snapshots and commands cannot overwrite authority",
   )
 })
 
-test("blocked play, pause, and seek project over a newer snapshot", async () => {
+test("blocked playback controls retain a newer track and stale seeks leave its position intact", async () => {
   for (const [action, positionMs] of [
     ["play", undefined],
     ["pause", undefined],
@@ -690,6 +778,14 @@ test("blocked play, pause, and seek project over a newer snapshot", async () => 
         Effect.gen(function* () {
           const coordinator = yield* MusicSessionCoordinator
           yield* awaitSubscription(provider)
+          yield* initialSample(provider)
+          const seed = yield* subscribeStates(coordinator)
+          yield* snapshot(provider, {
+            ...emptyPlayer(),
+            track: track("original"),
+            fetched_at: 2,
+          })
+          yield* Queue.take(seed)
           yield* provider.blockTransport
           const command = yield* coordinator
             .submit(action, positionMs)
@@ -707,9 +803,7 @@ test("blocked play, pause, and seek project over a newer snapshot", async () => 
           yield* Fiber.join(command)
           const current = yield* coordinator.current()
           expect(current.state.track?.name).toBe(`newer-${action}`)
-          expect(current.state.progress_ms).toBe(
-            action === "seek" ? 10_000 : 700,
-          )
+          expect(current.state.progress_ms).toBe(700)
           expect(current.state.is_playing).toBe(action === "play")
         }).pipe(Effect.provide(graph(provider))),
       ),
@@ -1093,6 +1187,14 @@ test("queue capacity bounds admission and the FIFO worker continues", async () =
       Effect.gen(function* () {
         const coordinator = yield* MusicSessionCoordinator
         yield* awaitSubscription(provider)
+        yield* initialSample(provider)
+        const seed = yield* subscribeStates(coordinator)
+        yield* snapshot(provider, {
+          ...emptyPlayer(),
+          track: track("current"),
+          fetched_at: 2,
+        })
+        yield* Queue.take(seed)
         yield* provider.blockTransport
         const first = yield* coordinator.submit("play").pipe(Effect.forkScoped)
         yield* Queue.take(provider.transportStarts)
@@ -1440,3 +1542,123 @@ test("Effect clock polls playing, paused, and idle authority", async () => {
     )
   }
 })
+
+for (const transition of [
+  "replacement",
+  "idle then replay",
+  "round trip",
+] as const)
+  test(`${transition} invalidates queued seeks and prevents an old acknowledgment from moving the new song`, async () => {
+    const provider = await fixture()
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const coordinator = yield* MusicSessionCoordinator
+          yield* awaitSubscription(provider)
+          yield* initialSample(provider)
+          const updates = yield* subscribeStates(coordinator)
+          yield* snapshot(provider, {
+            ...emptyPlayer(),
+            track: track("A"),
+            progress_ms: 100,
+            fetched_at: 2,
+          })
+          yield* Queue.take(updates)
+          yield* provider.blockTransport
+          const inFlight = yield* coordinator
+            .submit("seek", 5_000)
+            .pipe(Effect.forkScoped)
+          yield* Queue.take(provider.transportStarts)
+          const outcomes = yield* Queue.unbounded<string>()
+          const queueSeek = () =>
+            coordinator.submit("seek", 8_000).pipe(
+              Effect.match({
+                onSuccess: () => "issued",
+                onFailure: (e) => e.code,
+              }),
+              Effect.flatMap((code) => Queue.offer(outcomes, code)),
+              Effect.forkScoped,
+            )
+          yield* queueSeek()
+          yield* queueSeek()
+          // The second refusal proves a seek is queued before the snapshot arrives.
+          expect(yield* Queue.take(outcomes)).toBe("SERVER_BUSY")
+          if (transition !== "replacement") {
+            yield* snapshot(provider, {
+              ...emptyPlayer(),
+              track: transition === "idle then replay" ? null : track("B"),
+              fetched_at: 4,
+            })
+            yield* Queue.take(updates)
+          }
+          yield* snapshot(provider, {
+            ...emptyPlayer(),
+            track: track(transition === "replacement" ? "B" : "A"),
+            progress_ms: 700,
+            fetched_at: 9,
+          })
+          yield* Queue.take(updates)
+          yield* provider.releaseTransport
+          yield* Fiber.join(inFlight)
+          expect(yield* Queue.take(outcomes)).toBe("INVALID_SEEK")
+          expect(yield* Ref.get(provider.calls)).toEqual([
+            { action: "seek", positionMs: 5000 },
+          ])
+          expect((yield* coordinator.current()).state.progress_ms).toBe(700)
+        }).pipe(Effect.provide(graph(provider, 1))),
+      ),
+    )
+  })
+
+for (const action of ["next", "previous"] as const) {
+  test(`a seek queued behind ${action} cannot land on the next recording before the provider updates`, async () => {
+    const provider = await fixture()
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const coordinator = yield* MusicSessionCoordinator
+          yield* awaitSubscription(provider)
+          yield* initialSample(provider)
+          const updates = yield* subscribeStates(coordinator)
+          yield* snapshot(provider, {
+            ...emptyPlayer(),
+            track: track("A"),
+            fetched_at: 2,
+          })
+          yield* Queue.take(updates)
+          yield* provider.blockTransport
+          const command = yield* coordinator
+            .submit(action)
+            .pipe(Effect.forkScoped)
+          yield* Queue.take(provider.transportStarts)
+          const seek = yield* coordinator
+            .submit("seek", 3000)
+            .pipe(Effect.result, Effect.forkScoped)
+          yield* TestClock.adjust(1)
+          yield* provider.releaseTransport
+          yield* Fiber.join(command)
+          expect(yield* Fiber.join(seek)).toMatchObject({
+            _tag: "Failure",
+            failure: { code: "INVALID_SEEK" },
+          })
+          expect(
+            yield* Effect.result(coordinator.submit("seek", 4200)),
+          ).toMatchObject({
+            _tag: "Failure",
+            failure: { code: "INVALID_SEEK" },
+          })
+          expect(yield* Ref.get(provider.calls)).toEqual([{ action }])
+          yield* provider.setState({
+            ...emptyPlayer(),
+            track: track("B"),
+            fetched_at: 5,
+          })
+          yield* TestClock.adjust(150)
+          expect((yield* coordinator.current()).state.track?.id).toBe("B")
+          yield* coordinator.submit("seek", 1000)
+          expect((yield* coordinator.current()).state.progress_ms).toBe(1000)
+        }).pipe(Effect.provide(graph(provider))),
+      ).pipe(Effect.provide(TestClock.layer())),
+    )
+  })
+}

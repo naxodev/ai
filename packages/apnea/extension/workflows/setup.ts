@@ -10,7 +10,11 @@ import {
 } from "../domain/setup.ts"
 import { ConfigError, type AppError } from "../errors.ts"
 import { ok, type ToolResult } from "../result.ts"
-import { decodeGlobalConfig, decodeProjectConfig } from "../schema/config.ts"
+import {
+  decodeGlobalConfig,
+  decodeProjectConfig,
+  type ProjectConfigSchema,
+} from "../schema/config.ts"
 import { FileSystem } from "../services/file-system.ts"
 
 export type SetupParams = {
@@ -129,9 +133,17 @@ export const setupWorkflow = (
     }
     const globalConfig = buildGlobalConfig({ has, prev, force })
 
+    const decodedGlobal = decodeGlobalConfig(globalConfig)
+    if (params.project && Result.isFailure(decodedGlobal))
+      return yield* decodedGlobal.failure
+    let effectiveRoles = Result.isSuccess(decodedGlobal)
+      ? decodedGlobal.success.roles
+      : {}
     const serialized = `${JSON.stringify(globalConfig, null, 2)}\n`
 
     let projectPath: string | null = null
+    let existingProject = false
+    let project: typeof ProjectConfigSchema.Type = {}
     if (params.project) {
       const pPath = projectConfigPath(root)
       if (yield* fs.projectPathExists(root, pPath)) {
@@ -147,6 +159,8 @@ export const setupWorkflow = (
         }
         const decoded = decodeProjectConfig(parsed)
         if (Result.isFailure(decoded)) return yield* decoded.failure
+        project = decoded.success
+        existingProject = true
       }
       projectPath = pPath
     }
@@ -154,8 +168,23 @@ export const setupWorkflow = (
     yield* fs.writeTrustedGlobalFile(trustedHome, gPath, serialized)
 
     if (projectPath) {
-      // project: roles only — never cmd
-      const projectCfg = { roles: pickRoles(has) }
+      // Existing projects inherit the roles they omitted. Keep that link so
+      // later edits to a global binding still take effect.
+      const defaults = pickRoles(has)
+      const inherited =
+        existingProject && !force && prev.roles ? effectiveRoles : {}
+      const missing = Object.fromEntries(
+        Object.entries(defaults).filter(
+          ([role]) => !Object.hasOwn(inherited, role),
+        ),
+      )
+      const roles = {
+        ...missing,
+        ...(!existingProject && effectiveRoles),
+        ...(!force && project.roles),
+      }
+      const projectCfg = { ...project, roles }
+      effectiveRoles = { ...effectiveRoles, ...roles }
       yield* fs.writeProjectFile(
         root,
         projectPath,
@@ -192,10 +221,9 @@ export const setupWorkflow = (
 
     // Generated defaults can still inherit malformed profile or role shapes
     // from valid JSON. Report those separately from JSON parse refusals.
-    const decoded = decodeGlobalConfig(globalConfig)
-    if (Result.isFailure(decoded)) {
+    if (Result.isFailure(decodedGlobal)) {
       missing.push(
-        `global config written but does not validate: ${decoded.failure.message}`,
+        `global config written but does not validate: ${decodedGlobal.failure.message}`,
       )
     }
 
@@ -203,7 +231,7 @@ export const setupWorkflow = (
       global: gPath,
       project: projectPath,
       detected: has,
-      roles: globalConfig.roles,
+      roles: effectiveRoles,
       notes: missing,
       role_agent_dir: roleAgentDir,
       next: "edit ~/.config/apnea/config.json if model ids differ, then /apnea start <goal> inside Herdr",

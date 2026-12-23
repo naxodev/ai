@@ -3,6 +3,7 @@ import {
   assertCompatibilitySet,
   assertOpenCodeCompatibility,
   checkOpenCodeCompatibility,
+  matchesOpenCodeVersion,
   compatibility,
   assertMusicCoreCompatibility,
 } from "./opencode-compatibility.ts"
@@ -161,4 +162,16 @@ test("Solid remains an exact host dependency without npm's conflicting optional 
   expect(() => assertOpenCodeCompatibility([metadata])).toThrow(
     "without npm peer metadata",
   )
+})
+
+test("colored CLI versions still require the exact pinned binary without extra output", () => {
+  const { binary, version } = compatibility.host
+  const colored = `\x1b[1m${binary}\x1b[0m \x1b[2mv\x1b[0m\x1b[1m${version}\x1b[0m\n`
+  expect(matchesOpenCodeVersion(`${binary} v${version}\n`)).toBe(true)
+  expect(matchesOpenCodeVersion(colored)).toBe(true)
+  expect(
+    matchesOpenCodeVersion(colored.replace(version, version + "-beta")),
+  ).toBe(false)
+  expect(matchesOpenCodeVersion(colored.replace(version, "0.0.0"))).toBe(false)
+  expect(matchesOpenCodeVersion("unexpected\n" + colored)).toBe(false)
 })

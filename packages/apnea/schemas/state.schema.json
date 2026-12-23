@@ -16,6 +16,10 @@
     }
   ],
   "properties": {
+    "verify_format": {
+      "const": "section",
+      "description": "New runs require one explicit Verify commands section."
+    },
     "run_id": {
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -55,10 +59,31 @@
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "completed_phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["phase_index", "commit_id", "verify_log"],
+        "additionalProperties": false,
+        "properties": {
+          "phase_index": { "type": "integer", "minimum": 1 },
+          "commit_id": { "type": "string", "minLength": 1 },
+          "verify_log": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "phase_count_hint": {
       "type": ["integer", "null"],
       "minimum": 0,
       "maximum": 9007199254740991
+    },
+    "review_resets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+      }
     },
     "rounds": {
       "type": "object",
@@ -106,6 +131,15 @@
       "maximum": 9007199254740991
     },
     "pending_final_grace": { "type": "boolean" },
+    "pending_recovery": {
+      "enum": [
+        "pane_missing",
+        "worker_exited",
+        "timeout",
+        "review_retry",
+        "review_timeout"
+      ]
+    },
     "pending_extended": { "type": "boolean" },
     "role_panes": {
       "type": "object",
@@ -120,6 +154,43 @@
       }
     },
     "package_root": { "type": "string" },
+    "phase_review_progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rejected_tree", "recovery_round", "decision"],
+      "properties": {
+        "rejected_tree": { "type": ["string", "null"] },
+        "recovery_round": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "decision": { "enum": ["stalled_after_replan", "round_limit", null] }
+      }
+    },
+    "invalidated_review": { "enum": ["plan_review", "code_review"] },
+    "plan_review_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest"],
+      "properties": {
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "attempt": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        }
+      }
+    },
+    "review_inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["change", "phase_package"],
+      "properties": {
+        "change": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "phase_package": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "verdict": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "reviewer_tree_fingerprint": { "type": ["string", "null"] },
     "current_phase_package": {
       "type": ["string", "null"],
@@ -172,7 +243,8 @@
             "branch": {
               "type": "string",
               "minLength": 1,
-              "description": "Full ref the commit must land on, e.g. refs/heads/apnea/<slug>"
+              "pattern": "^refs/heads/apnea/(?![./])(?![\\s\\S]*(?:\\.\\.|@\\{|\\.lock(?:/|$)|/[./]|[./]$))[^\\\\\\u0000-\\u0020\\u007f~^:?*\\[]+$",
+              "description": "Full ref for the prepared commit, for example refs/heads/apnea/feature/docs"
             },
             "parent_commit": {
               "type": "string",
@@ -218,6 +290,10 @@
               "type": "string",
               "minLength": 1,
               "description": "Change id of the described working-copy change"
+            },
+            "parents": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40,64}(,[0-9a-f]{40,64})*$"
             },
             "content_fingerprint": {
               "type": "string",

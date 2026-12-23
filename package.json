@@ -10,11 +10,17 @@
   "overrides": {
     "@babel/core": "7.29.7",
     "@opentelemetry/core": "2.8.0",
-    "axios": "1.20.0",
-    "brace-expansion": "5.0.12",
-    "ip-address": "10.7.3",
-    "seroval": "1.6.8",
-    "smol-toml": "1.9.0"
+    "axios": "1.23.0",
+    "brace-expansion": "5.1.6",
+    "follow-redirects": "1.16.3",
+    "glob": "14.0.9",
+    "ip-address": "10.7.8",
+    "minimatch": "11.0.22",
+    "parse5": "8.1.1",
+    "semver": "7.8.6",
+    "seroval": "1.6.12",
+    "smol-toml": "1.9.0",
+    "tar": "8.1.12"
   },
   "scripts": {
     "check": "bun run compatibility:check && bun run format:check && bun run security:check && bun run policy:check && bunx nx run-many -t lint typecheck test parity format:check package:check && bunx nx run-many -t smoke --parallel=1 && bun run security:consumers && bun run compatibility:minimum-bun",
@@ -26,7 +32,7 @@
     "format:check": "prettier --check .",
     "release:dry-run": "bunx nx release --skip-publish --dry-run",
     "policy:check": "bun test scripts",
-    "security:check": "bun test scripts/security-policy.test.ts && bun audit --ignore GHSA-ch52-4w7c-c8xp",
+    "security:check": "bun test scripts/security-policy.test.ts && bun audit",
     "security:consumers": "bun run scripts/opencode-consumer-audit.ts"
   },
   "devDependencies": {
@@ -37,9 +43,5 @@
     "oxlint-tsgolint": "7.0.2004",
     "prettier": "3.9.10",
     "typescript": "7.0.2"
-  },
-  "patchedDependencies": {
-    "minimatch@8.0.7": "patches/minimatch@8.0.7.patch",
-    "minimatch@9.0.9": "patches/minimatch@9.0.9.patch"
   }
 }

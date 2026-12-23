@@ -1,3 +1,4 @@
+import { artifactFingerprint } from "../domain/frontmatter.ts"
 import { ROLE_MODE } from "../domain/types.ts"
 
 /**
@@ -19,4 +20,12 @@ export function briefFiles(packageRoot: string): Record<string, string> {
       `# ${role} brief\n`,
     ]),
   )
+}
+
+export const planFixture = {
+  path: ".apnea/artifacts/plan.md",
+  text: "---\nstatus: done\n---\nImplement a greeting.",
+}
+export const reviewedPlan = {
+  digest: artifactFingerprint(planFixture.path, planFixture.text),
 }

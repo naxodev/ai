@@ -293,6 +293,37 @@ test("focused input delegates transport exactly once and Escape unfocuses", () =
 	});
 });
 
+test("waveform ticks do not reread the same large cover or forget it after a refresh", () => {
+	const { sidebar } = panel();
+	const payload =
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" + "A".repeat(512 * 1024);
+	let reads = 0;
+	const artwork = {
+		kind: "ready" as const,
+		artwork: {
+			mime: "image/png" as const,
+			get base64() {
+				reads++;
+				return payload;
+			},
+		},
+	};
+	sidebar.update({ artwork });
+	expect(reads).toBe(1);
+	for (let n = 1; n <= 10; n++)
+		sidebar.update({
+			artwork,
+			player: player("Song", { progress_ms: n * 100 }),
+		});
+	expect(reads).toBe(1);
+	expect(sidebar.getState().player?.progress_ms).toBe(1000);
+	sidebar.update({ artwork: { kind: "empty" } });
+	sidebar.update({ artwork });
+	expect(reads).toBe(2);
+	expect(sidebar.getImageKey()).toBe(artworkImageKey("image/png", payload));
+	sidebar.dispose();
+});
+
 test("artwork image key uses full base64 so equal prefix+length covers do not collide", () => {
 	// Why: same-format/same-size album covers can share a long common base64
 	// prefix and identical length. Ownership must change when only the tail differs.

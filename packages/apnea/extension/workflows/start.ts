@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { packageRoot } from "../domain/paths.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
-import { slugify } from "../domain/slug.ts"
-import { nextAfter } from "../domain/state-machine.ts"
+import { apneaBranchPattern, slugify } from "../domain/slug.ts"
+import { guidedResult, publicState } from "./next.ts"
 import { GateRefused, NoRunState, VcsError, type AppError } from "../errors.ts"
 import type { RunState } from "../domain/types.ts"
-import { ok, type ToolResult } from "../result.ts"
+import type { ToolResult } from "../result.ts"
 import { Config } from "../services/config.ts"
 import { FileSystem } from "../services/file-system.ts"
 import { RunStore } from "../services/run-store.ts"
@@ -54,19 +54,25 @@ export const startWorkflow = (
         const present = yield* fs.projectPathExists(root, absPath)
         pendingStatus = present ? "artifact_exists" : "artifact_missing"
       }
-      return ok(
+      const cfg = yield* Effect.result(config.load(root))
+      return guidedResult(
+        existing,
         "resume: re-resolve panes by label; do not auto-dispatch",
         {
-          state: existing,
+          state: publicState(existing),
           pending_status: pendingStatus,
           hint:
-            pendingStatus === "artifact_exists"
-              ? "call workflow_wait to ingest pending artifact"
-              : pendingStatus === "artifact_missing"
-                ? "offer same-round dispatch_role redeliver=true after proving the prior delivery is dead"
-                : "inspect workflow_status and continue legal next step",
+            existing.invalidated_review ||
+            (existing.pending_recovery &&
+              existing.pending_recovery !== "review_retry")
+              ? "Worker recovery required. Follow human_next."
+              : pendingStatus === "artifact_exists"
+                ? "call workflow_wait to ingest pending artifact"
+                : pendingStatus === "artifact_missing"
+                  ? "offer same-round dispatch_role redeliver=true after proving the prior delivery is dead"
+                  : "inspect workflow_status and continue legal next step",
         },
-        nextAfter(existing.step),
+        Result.isSuccess(cfg) ? cfg.success.review_round_cap : null,
       )
     }
 
@@ -74,7 +80,10 @@ export const startWorkflow = (
     if (existing) {
       return yield* new GateRefused({
         gate: "start",
-        message: `state.json already exists (step=${existing.step}). Use action=resume or the human-facing apnea abandon flow.`,
+        message:
+          existing.step === "done"
+            ? "The prior run is done. Use apnea finish to archive it before starting another run."
+            : `state.json already exists (step=${existing.step}). Use action=resume or the human-facing apnea abandon flow.`,
         details: { step: existing.step, slug: existing.slug },
       })
     }
@@ -99,12 +108,21 @@ export const startWorkflow = (
 
     const slug = params.slug?.trim() || slugify(params.goal)
 
+    if (!apneaBranchPattern.test(`refs/heads/apnea/${slug}`)) {
+      return yield* new GateRefused({
+        gate: "slug",
+        message:
+          "Use a valid Git branch suffix such as feature/docs. Avoid spaces, empty components, leading dots and .lock suffixes.",
+      })
+    }
+
     if (vcs === "git") {
       yield* vcsSvc.ensureGitBranch(root, slug)
     }
 
     const state: RunState = {
       version: 2,
+      verify_format: "section",
       run_id: randomUUID(),
       acquired_panes: [],
       slug,
@@ -149,16 +167,15 @@ export const startWorkflow = (
       })
     yield* store.save(state, root)
 
-    return ok(
+    return guidedResult(
+      state,
       `started run slug=${slug} vcs=${vcs} step=planning. NEXT: dispatch_role kind=plan, then workflow_wait.`,
       {
         state,
         profiles: Object.keys(cfg.profiles),
         roles: cfg.roles,
-        next: "dispatch_role",
-        next_args: { kind: "plan" },
         note: "start only writes state — it does not launch roles. Orchestrator must dispatch plan immediately.",
       },
-      nextAfter(state.step),
+      cfg.review_round_cap,
     )
   })

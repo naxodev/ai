@@ -10,18 +10,40 @@ Read `plan.md` (path in task). Check:
 - verify commands look sane (not `rm -rf`, not empty)
 - scope is coherent; missing risks called out
 
-Write the tasked artifact with:
+Write the findings in order of severity. Use one of these examples and replace the body with your actual review. Keep field values free of inline comments.
+
+Approve a plan or a phase. Omit `nits` when there are none.
 
 ```yaml
 ---
 status: done
-verdict: APPROVED # or CHANGES_REQUIRED
-nits: | # optional; only with APPROVED
-  ...
+verdict: APPROVED
+nits: |
+  Rename the helper for clarity.
 ---
+The submitted work meets the acceptance checks.
 ```
 
-Body: findings, ordered by severity.
+Request plan revisions or code fixes.
+
+```yaml
+---
+status: done
+verdict: CHANGES_REQUIRED
+---
+Add a check for the empty input case.
+```
+
+Request a revised phase package during code review only.
+
+```yaml
+---
+status: done
+verdict: CHANGES_REQUIRED
+rework: phase_package
+---
+The phase package omits an approved acceptance check.
+```
 
 ## Code review
 
@@ -32,6 +54,8 @@ Order matters:
 3. Check claimed verify output if present; you do not need to re-run tests if readonly, but flag missing evidence.
 
 Use `rework: code | phase_package` with a code-review `CHANGES_REQUIRED` verdict. Use `code` for implementation defects and `phase_package` for planner-owned package defects. Omit `rework` on `APPROVED`.
+
+A rejected code review may include `progress: stalled` if the same acceptance problem persists. Use `progress: advanced` when the revision made meaningful progress. Explain the evidence in the body. Omit this field from approvals and plan reviews.
 
 ## Rules
 

@@ -7,7 +7,11 @@ import { ConfigError } from "../errors.ts"
 export const PERSISTED_INPUT_MAX_BYTES = 1024 * 1024
 
 export interface FileSystemService {
-  /** Hash raw state bytes, including corrupt UTF-8, with bounded memory and IO. */
+  readonly projectFileSize: (
+    root: string,
+    source: string,
+  ) => Effect.Effect<number, ConfigError>
+  /** Hash raw file bytes, including corrupt UTF-8, with bounded memory and IO. */
   readonly fingerprintProjectFile: (
     root: string,
     source: string,
@@ -40,6 +44,10 @@ export interface FileSystemService {
     source: string,
     limit?: number,
   ) => Effect.Effect<string, ConfigError>
+  readonly listProjectDirectory: (
+    root: string,
+    directory: string,
+  ) => Effect.Effect<string[], ConfigError>
   readonly projectPathExists: (
     root: string,
     destination: string,
@@ -211,9 +219,19 @@ function createTrustedGlobalDirectories(
 
 function projectEffect<A>(operation: () => A): Effect.Effect<A, ConfigError> {
   return Effect.try({ try: operation, catch: (error) => error }).pipe(
-    Effect.catch((error) =>
-      error instanceof ConfigError ? Effect.fail(error) : Effect.die(error),
-    ),
+    Effect.catch((error) => {
+      if (error instanceof ConfigError) return Effect.fail(error)
+      // Evidence may disappear or become unreadable between preview and use.
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        ["ENOENT", "EACCES", "EPERM", "ELOOP", "ENOTDIR", "EISDIR"].includes(
+          String(error.code),
+        )
+      )
+        return Effect.fail(new ConfigError({ message: error.message }))
+      return Effect.die(error)
+    }),
   )
 }
 
@@ -301,6 +319,17 @@ function fsyncParentDirectory(target: string): void {
 export const FileSystemLive = Layer.succeed(
   FileSystem,
   FileSystem.of({
+    projectFileSize: (root, source) =>
+      projectEffect(() => {
+        const target = secureProjectPath(root, source)
+        const stat = fs.lstatSync(target)
+        if (!stat.isFile())
+          throw new ConfigError({
+            message: "Expected a regular project file",
+            path: target,
+          })
+        return stat.size
+      }),
     fingerprintProjectFile: (root, source) =>
       projectEffect(() => {
         const target = secureProjectPath(root, source)
@@ -456,6 +485,8 @@ export const FileSystemLive = Layer.succeed(
         readRegularUtf8(secureProjectPath(root, source), limit),
       ),
 
+    listProjectDirectory: (root, directory) =>
+      projectEffect(() => fs.readdirSync(secureProjectPath(root, directory))),
     projectPathExists: (root, destination) =>
       projectEffect(() => fs.existsSync(secureProjectPath(root, destination))),
 

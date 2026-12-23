@@ -19,6 +19,7 @@ export const baselineCapabilities = [
   "native-artwork",
   // Peers without this capability retain their 64 KiB response budget.
   "native-artwork-512k",
+  "seek-revision",
 ] as const
 
 const SafeInt = Schema.Finite.check(
@@ -253,12 +254,15 @@ export const TransportRequestSchema = Schema.Struct({
   requestId: SafeInt,
   action: TransportActionSchema,
   positionMs: Schema.optionalKey(SafeInt),
+  observedRevision: Schema.optionalKey(SafeInt),
 }).check(
   Schema.makeFilter((request) => {
     if (request.action === "seek")
       return request.positionMs === undefined
         ? [{ path: ["positionMs"], issue: "is required for seek" }]
         : []
+    if (request.observedRevision !== undefined)
+      return [{ path: ["observedRevision"], issue: "is only valid for seek" }]
     return request.positionMs === undefined
       ? []
       : [{ path: ["positionMs"], issue: "is only valid for seek" }]
@@ -333,6 +337,7 @@ const TransportEnvelopeSchema = Schema.Struct({
   // The envelope preserves an invalid seek position long enough to map it to
   // the stable INVALID_SEEK error; the final request schema owns acceptance.
   positionMs: Schema.optionalKey(Schema.Unknown),
+  observedRevision: Schema.optionalKey(Schema.Unknown),
 })
 export const ServerFrameSchema = Schema.Union([
   StatusEventSchema,
@@ -488,6 +493,15 @@ export function decodeRequest(value: unknown): Request {
     )
       throw protocolError("UNSUPPORTED_ACTION", "unknown transport action")
     if (raw.action === "seek") {
+      if (
+        "observedRevision" in raw &&
+        (typeof raw.observedRevision !== "number" ||
+          !isSafeNonNegativeInteger(raw.observedRevision))
+      )
+        throw protocolError(
+          "INVALID_SEEK",
+          "invalid observed playback revision",
+        )
       if (
         typeof raw.positionMs !== "number" ||
         !isSafeNonNegativeInteger(raw.positionMs)

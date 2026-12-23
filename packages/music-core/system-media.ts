@@ -238,6 +238,7 @@ function decodeMediaControlSample(
   const key = trackKey(title, artist, uid)
   const { progress_ms, is_playing } = clock.syncFromSample({
     key,
+    album,
     reported_ms,
     reported: hasReported,
     duration_ms,
@@ -351,6 +352,7 @@ async function playerViaNowPlayingCli(
   const key = trackKey(title, artist, "")
   const { progress_ms, is_playing } = clock.syncFromSample({
     key,
+    album,
     reported_ms,
     reported: hasReported,
     duration_ms,
@@ -423,9 +425,8 @@ export type ArtworkShrinker = (
 ) => Promise<Uint8Array | null>
 
 /**
- * Downscale with the same macOS `sips` tool the hosts use. Covers are rendered
- * at 300px, so resizing before transport keeps the wire budget small without
- * changing what the user sees.
+ * Shrink oversized covers before transport. Start at 640 px to preserve
+ * detail for high-density sidebars while staying within the wire budget.
  */
 async function shrinkArtworkWithSips(
   bytes: Uint8Array,
@@ -774,6 +775,7 @@ export function createSystemMedia(
     // elapsed time and successful pause, play and seek mutations.
     const { progress_ms, is_playing } = clock.syncFromSample({
       key: trackKey(state.track.name, state.track.artists, state.track.id),
+      album: state.track.album,
       reported_ms: 0,
       reported: false,
       duration_ms: state.track.duration_ms,
@@ -914,12 +916,14 @@ export function createSystemMedia(
     },
 
     async seek(positionMs: number) {
+      const recording = clock.recordingVersion
       const sec = Math.max(0, positionMs / 1000)
       const kind = deps.detectBackend()
       if (kind === "media-control") {
         const r = await deps.run(["media-control", "seek", String(sec)])
         if (!r.ok) throw { status: 500, message: r.err } satisfies MusicError
-        clock.seek(positionMs, deps.now())
+        if (recording === clock.recordingVersion)
+          clock.seek(positionMs, deps.now())
         return
       }
       if (kind === "nowplaying-cli") {
@@ -929,7 +933,8 @@ export function createSystemMedia(
           String(Math.floor(sec)),
         ])
         if (!r.ok) throw { status: 500, message: r.err } satisfies MusicError
-        clock.seek(positionMs, deps.now())
+        if (recording === clock.recordingVersion)
+          clock.seek(positionMs, deps.now())
         return
       }
       throw {

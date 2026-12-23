@@ -1,5 +1,17 @@
 /** Host-side catalog policy. No daemon state, image decoding, or presentation cache. */
 import { Effect, Schedule } from "effect"
+export type ArtworkMode = "catalog" | "native" | "off"
+
+/** Unknown explicit settings never authorize sending recording details to a catalog. */
+export function resolveArtworkMode(
+  option: unknown,
+  environment: string | undefined,
+): ArtworkMode {
+  const value = option === undefined ? environment : option
+  if (value === undefined || value === "catalog") return "catalog"
+  return value === "off" ? "off" : "native"
+}
+
 export type CatalogTarget = {
   title: string
   artist: string
@@ -90,11 +102,13 @@ export function selectCatalogTrack(
 export function selectCatalogResolution(
   target: CatalogTarget,
   results: CatalogTrack[],
+  size: 300 | 600 = 300,
 ): { artworkUrl: string | null; duration_ms: number } {
   const match = candidate(target, results)
   return {
     artworkUrl:
-      match?.artworkUrl100?.replace(/100x100(?=[a-z]*\.)/, "300x300") ?? null,
+      match?.artworkUrl100?.replace(/100x100(?=[a-z]*\.)/, `${size}x${size}`) ??
+      null,
     duration_ms: validDuration(match?.trackTimeMillis)
       ? match.trackTimeMillis
       : target.duration_ms,
@@ -295,6 +309,8 @@ export type CatalogArtworkOptions = {
   signal?: AbortSignal | undefined
   /** May reduce the base delay for controlled tests, never raise its 500ms ceiling. */
   retryDelayMs?: number
+  /** The default 300 px cover keeps downloads small for compact views. */
+  size?: 300 | 600
   /** Pi requires PNG; OpenCode converts the original format locally. */
   format?: "original" | "png"
 }
@@ -340,7 +356,7 @@ export async function acquireCatalogArtwork(
       if (search.kind !== "bytes") return { kind: "unavailable" }
       const tracks = parseTracks(search.bytes)
       if (!tracks) return { kind: "unavailable" }
-      const resolution = selectCatalogResolution(target, tracks)
+      const resolution = selectCatalogResolution(target, tracks, options.size)
       duration_ms = resolution.duration_ms
       if (!resolution.artworkUrl)
         return resolution.duration_ms !== target.duration_ms

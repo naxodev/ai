@@ -57,8 +57,9 @@ Optionally put it on `PATH`, e.g. `ln -s "$(pwd)/dist/cli.js" ~/.local/bin/apnea
 ## Sixty-second quickstart
 
 1. `apnea setup` — writes global profiles to `~/.config/apnea/config.json`.
-2. `apnea start "<goal>"` — starts a run against your working copy.
-3. `apnea status` — a read-only snapshot of where the run stands and what to call next.
+2. `apnea doctor` — checks the repository, profile bindings, executables and current Herdr pane without launching agents.
+3. `apnea start "<goal>"` — starts a run against your working copy.
+4. `apnea status` — a read-only snapshot of where the run stands and what to call next.
 
 `apnea status` with no run in progress looks like this:
 
@@ -86,15 +87,20 @@ of them went stale; a reader could not tell which.
 
 | Operation             | Pi tool                 | Flags                                                                         | Purpose                                                        |
 | --------------------- | ----------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `doctor`              | —                       |                                                                               | read-only local readiness check                                |
 | `setup`               | —                       | `[--project] [--force] [--agents-md]`                                         | global profiles, optional project bindings, `AGENTS.md` primer |
 | `start <goal>`        | `workflow_start`        | `[--allow-dirty] [--slug=name]` _(CLI only)_                                  | start a run                                                    |
 | `resume`              | `workflow_start`        |                                                                               | resume an existing run                                         |
+| `finish`              | —                       | `[--confirm=<token>] [--stop-panes] [--stopped-work]`                         | human-only archive for a completed run                         |
+| `history`             | —                       |                                                                               | list the last 20 completed runs                                |
 | `abandon`             | —                       | `[--confirm=<token>] [--stop-panes] [--stopped-work] [--acknowledge-corrupt]` | human-only stop and archive                                    |
 | `status`              | `workflow_status`       |                                                                               | read-only snapshot                                             |
 | `dispatch <kind>`     | `dispatch_role`         | `[--rework] [--redeliver]`                                                    | launch or explicitly redeliver a role                          |
 | `wait`                | `workflow_wait`         | `[--poll=<ms>] [--budget=<ms>]` _(CLI only)_                                  | wait for the pending artifact                                  |
 | `commit [message]`    | `workflow_commit_phase` | `[--done]`                                                                    | verify + commit phase                                          |
 | `reset-rounds <gate>` | —                       | `[--i-am-human]` _(CLI only)_                                                 | **human only**                                                 |
+
+A custom slug may include nested names such as `feature/docs`. Use letters, digits, underscores, dots and hyphens. Avoid empty components, leading dots, double dots, a trailing dot or a `.lock` suffix.
 
 Prefix with `/` inside Pi (`/apnea status`), or run it as a shell command (`apnea status`).
 `/apnea-start` and `/apnea-status` are short aliases.
@@ -121,6 +127,19 @@ so call `apnea wait` again. Exit codes: `0` ok, `1` refused/error, `2` usage, `3
 See [`docs/protocol/config.md`](docs/protocol/config.md) for the budget-floor arithmetic behind
 `--poll` and `--budget`.
 
+### Completed runs
+
+After the planner writes the PR description and `wait` reaches `done`, run `apnea finish` to preview worker ownership. Use the confirmation token only after checking the workers. The same pane and termination rules as `abandon` apply. Each operation has its own token. Finish checks the PR description and every recorded verification log. If the state or evidence changes, run the preview again.
+
+```sh
+apnea finish
+# After stopping the workers and their descendants
+apnea finish --confirm=<token> --stopped-work
+apnea history --json
+```
+
+The read-only history shows the latest 20 completed runs, newest first. It lists the PR description path, each phase’s final commit ID and the verification log. It flags missing or unreadable evidence. Phase evidence is available for commits recorded since this upgrade. Older archives stay in `.apnea/`. Unreadable entries are counted separately. Abandoned runs remain separate.
+
 ### Abandon confirmation
 
 `apnea abandon` previews the pending role, pane, artifact, delivery mode, acquired panes, and full commit transaction.
@@ -145,6 +164,10 @@ Tasks and artifacts remain at their original paths. New runs persist a fresh UUI
 Active legacy runs retain their original paths. A late write to an old run's artifact path cannot satisfy the new run's pending artifact.
 Workers still share repository access; namespaces do not sandbox arbitrary writes.
 
+### Local checks
+
+`apnea doctor --json` reports `data.ready`, the VCS and the configured interactive command for each role. It checks the first executable in each command and omits arguments. It does not contact model providers or verify credentials. The command reports `manual` outside Herdr or with a missing pane, `interactive` with an active pane, and `blocked` when the pane query fails. A completed diagnostic can return `ready: false`.
+
 ### Setup flags
 
 ```text
@@ -156,7 +179,7 @@ Workers still share repository access; namespaces do not sandbox arbitrary write
 
 Setup never silently destroys malformed JSON. Without `--force`, malformed existing global JSON
 is left byte-for-byte unchanged and setup refuses. `--force` atomically replaces it and reports
-the replacement. Malformed existing project config always fails closed.
+the replacement. Project setup fills missing role bindings and preserves review limits and timeouts. Use `--project --force` to replace both project bindings and global profiles. Malformed existing project config always fails closed.
 
 After upgrading from a version with floating panes, old copied
 `~/.config/apnea/herdr-plugin` files are inert. Apnea does not unlink or delete them; remove that

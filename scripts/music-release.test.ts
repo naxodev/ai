@@ -59,7 +59,7 @@ test("npm registry boundary rejects absent and incompatible packages and tolerat
       requests++
       if (scenario === "absent" || (scenario === "delayed" && requests === 1))
         return Response.json({ error: "not found" }, { status: 404 })
-      const version = scenario === "incompatible" ? "0.2.0" : "0.1.2"
+      const version = scenario === "incompatible" ? "0.8.0" : "0.7.2"
       return Response.json({
         name: "@naxodev/music-core",
         "dist-tags": { latest: version },
@@ -69,14 +69,14 @@ test("npm registry boundary rejects absent and incompatible packages and tolerat
   })
   try {
     const options = { registry: server.url.href, attempts: 2, retryDelayMs: 0 }
-    await expect(checkPublishedCore("^0.1.0", options)).rejects.toThrow("E404")
+    await expect(checkPublishedCore("^0.7.0", options)).rejects.toThrow("E404")
     scenario = "incompatible"
-    await expect(checkPublishedCore("^0.1.0", options)).rejects.toThrow(
-      "Visible versions: 0.2.0",
+    await expect(checkPublishedCore("^0.7.0", options)).rejects.toThrow(
+      "Visible versions: 0.8.0",
     )
     scenario = "delayed"
     requests = 0
-    await expect(checkPublishedCore("^0.1.0", options)).resolves.toBe("0.1.2")
+    await expect(checkPublishedCore("^0.7.0", options)).resolves.toBe("0.7.2")
     expect(requests).toBe(2)
   } finally {
     await server.stop(true)
@@ -171,10 +171,10 @@ test("release wiring keeps registry consumers before new publication and after t
 })
 
 test("absent and incompatible registry versions block publication with recovery instructions", async () => {
-  for (const versions of [[], ["0.2.0"], ["0.1.3-beta.1"]]) {
+  for (const versions of [[], ["0.8.0"], ["0.7.3-beta.1"]]) {
     let calls = 0
     await expect(
-      checkPublishedCore("^0.1.0", {
+      checkPublishedCore("^0.7.0", {
         attempts: 2,
         retryDelayMs: 0,
         run: async () => {
@@ -190,7 +190,7 @@ test("absent and incompatible registry versions block publication with recovery 
 test("registry propagation retries errors and incompatible versions until a compatible version appears", async () => {
   let calls = 0
   await expect(
-    checkPublishedCore("^0.1.0", {
+    checkPublishedCore("^0.7.0", {
       attempts: 3,
       retryDelayMs: 0,
       run: async () => {
@@ -198,11 +198,24 @@ test("registry propagation retries errors and incompatible versions until a comp
         if (calls === 1) return { exitCode: 1, stdout: "", stderr: "E404" }
         return {
           exitCode: 0,
-          stdout: JSON.stringify(calls === 2 ? ["0.2.0"] : ["0.1.2"]),
+          stdout: JSON.stringify(calls === 2 ? ["0.8.0"] : ["0.7.2"]),
           stderr: "",
         }
       },
     }),
-  ).resolves.toBe("0.1.2")
+  ).resolves.toBe("0.7.2")
   expect(calls).toBe(3)
+})
+
+test("a music host range cannot keep offering a daemon that seeks on the wrong recording", async () => {
+  await expect(
+    checkPublishedCore("^0.6.0", {
+      attempts: 1,
+      run: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify(["0.6.0", "0.6.1"]),
+        stderr: "",
+      }),
+    }),
+  ).rejects.toThrow("0.6.0")
 })

@@ -124,9 +124,16 @@ function asObject(
   return Result.succeed(v as Record<string, unknown>)
 }
 
+export function hasProfileCommand(profile: Profile) {
+  return Boolean(
+    profile.cmd_interactive?.[0]?.trim() || profile.cmd_oneshot?.[0]?.trim(),
+  )
+}
+
 /** Decode + apply parseGlobal defaults into ApneaConfig. */
 export function decodeGlobalConfig(
   raw: unknown,
+  mode: "runtime" | "diagnostics" = "runtime",
 ): Result.Result<ApneaConfig, ConfigError> {
   const objR = asObject(raw, "global config")
   if (Result.isFailure(objR)) return configFail(objR.failure.message)
@@ -180,7 +187,7 @@ export function decodeGlobalConfig(
     const out: Profile = {}
     if (p.cmd_oneshot) out.cmd_oneshot = [...p.cmd_oneshot]
     if (p.cmd_interactive) out.cmd_interactive = [...p.cmd_interactive]
-    if (!out.cmd_oneshot?.length && !out.cmd_interactive?.length) {
+    if (mode === "runtime" && !hasProfileCommand(out)) {
       return configFail(
         `profile ${name} needs cmd_oneshot and/or cmd_interactive`,
       )
@@ -334,7 +341,7 @@ export function resolveRoleCmdResult(
     return configFail(`unknown profile ${binding.profile}`)
   }
   const cmd = mode === "oneshot" ? profile.cmd_oneshot : profile.cmd_interactive
-  if (!cmd?.length) {
+  if (!cmd?.[0]?.trim()) {
     return configFail(`profile ${binding.profile} has no cmd_${mode}`)
   }
   return Result.succeed([...cmd])
@@ -361,7 +368,7 @@ export function validateRoleBindings(
     const mode = ROLE_MODE[role]
     const cmd =
       mode === "oneshot" ? profile.cmd_oneshot : profile.cmd_interactive
-    if (!cmd?.length) {
+    if (!cmd?.[0]?.trim()) {
       return configFail(
         `profile "${binding.profile}" missing cmd_${mode} required by role ${role}`,
       )

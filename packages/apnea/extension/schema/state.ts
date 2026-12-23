@@ -1,3 +1,4 @@
+import { apneaBranchPattern } from "../domain/slug.ts"
 import { Result, Schema } from "effect"
 import { StateCorrupt } from "../errors.ts"
 import {
@@ -61,9 +62,7 @@ const PendingCommitFields = {
 export const GitPendingCommitSchema = Schema.Struct({
   backend: Schema.Literal("git"),
   ...PendingCommitFields,
-  branch: Schema.String.check(
-    Schema.isPattern(/^refs\/heads\/apnea\/[A-Za-z0-9._-]+$/),
-  ),
+  branch: Schema.String.check(Schema.isPattern(apneaBranchPattern)),
   parent_commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
   tree_id: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
 })
@@ -72,6 +71,11 @@ export const JjPendingCommitSchema = Schema.Struct({
   backend: Schema.Literal("jj"),
   ...PendingCommitFields,
   change_id: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9]{1,32}$/)),
+  parents: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isPattern(/^[0-9a-f]{40,64}(,[0-9a-f]{40,64})*$/),
+    ),
+  ),
   content_fingerprint: Schema.String.check(
     Schema.isPattern(/^[0-9a-f]{8,64}$/),
   ),
@@ -96,6 +100,7 @@ export const RunStateSchema = Schema.Struct({
   // v1 on Encoded so legacy files still decode; decodeRunState always
   // outputs version 2.
   version: Schema.Union([Schema.Literal(1), Schema.Literal(2)]),
+  verify_format: Schema.optionalKey(Schema.Literal("section")),
   run_id: Schema.optionalKey(
     Schema.String.check(
       Schema.isPattern(
@@ -108,7 +113,19 @@ export const RunStateSchema = Schema.Struct({
   step: StepSchema,
   phase_index: PositiveSafeInteger,
   phase_count_hint: Schema.NullOr(NonNegativeSafeInteger),
+  completed_phases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        phase_index: PositiveSafeInteger,
+        commit_id: Schema.String.check(Schema.isMinLength(1)),
+        verify_log: Schema.String,
+      }),
+    ),
+  ),
   rounds: Schema.Record(Schema.String, PositiveSafeInteger),
+  review_resets: Schema.optionalKey(
+    Schema.Record(Schema.String, PositiveSafeInteger),
+  ),
   vcs: VcsBackendSchema,
   allow_dirty: Schema.Boolean,
   goal: Schema.String,
@@ -125,10 +142,50 @@ export const RunStateSchema = Schema.Struct({
   ),
   pending_nudged_at: Schema.optionalKey(Schema.NullOr(NonNegativeSafeInteger)),
   pending_final_grace: Schema.optionalKey(Schema.Boolean),
+  pending_recovery: Schema.optionalKey(
+    Schema.Literals([
+      "pane_missing",
+      "worker_exited",
+      "timeout",
+      "review_retry",
+      "review_timeout",
+    ] as const),
+  ),
   pending_extended: Schema.optionalKey(Schema.Boolean),
   role_panes: Schema.optionalKey(Schema.Record(Schema.String, PaneRefSchema)),
   package_root: Schema.String,
   reviewer_tree_fingerprint: Schema.NullOr(Schema.String),
+  phase_review_progress: Schema.optionalKey(
+    Schema.Struct({
+      rejected_tree: Schema.NullOr(Schema.String),
+      recovery_round: Schema.NullOr(PositiveSafeInteger),
+      decision: Schema.NullOr(
+        Schema.Literals(["stalled_after_replan", "round_limit"] as const),
+      ),
+    }),
+  ),
+  invalidated_review: Schema.optionalKey(
+    Schema.Literals(["plan_review", "code_review"] as const),
+  ),
+  plan_review_input: Schema.optionalKey(
+    Schema.Struct({
+      digest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      attempt: Schema.optionalKey(
+        Schema.String.check(
+          Schema.isPattern(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/),
+        ),
+      ),
+    }),
+  ),
+  review_inputs: Schema.optionalKey(
+    Schema.Struct({
+      change: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      phase_package: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      verdict: Schema.optionalKey(
+        Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      ),
+    }),
+  ),
   current_phase_package: Schema.NullOr(Schema.String),
   current_code_review: Schema.NullOr(Schema.String),
   required_rework: Schema.optionalKey(RequiredReworkSchema),
@@ -273,6 +330,21 @@ export function decodeRunState(
   // Backward-compat defaults for state.json files predating pane tracking.
   // Every decoded state migrates to version 2; the rewrite to disk happens
   // at the next normal save.
+  for (const [key, limit] of Object.entries(d.review_resets ?? {})) {
+    if (!Object.hasOwn(d.rounds, key) || limit > (d.rounds[key] ?? 0))
+      return Result.fail(
+        new StateCorrupt({
+          path,
+          message: "review reset exceeds recorded rounds",
+        }),
+      )
+  }
+  for (const phase of d.completed_phases ?? []) {
+    if (!isPersistedArtifactPath(phase.verify_log))
+      return Result.fail(
+        new StateCorrupt({ path, message: "invalid completed phase log path" }),
+      )
+  }
   const state: RunState = {
     version: 2,
     ...(d.run_id === undefined ? {} : { run_id: d.run_id }),
@@ -284,11 +356,16 @@ export function decodeRunState(
             label: pane.label,
           })),
         }),
+    ...(d.verify_format ? { verify_format: d.verify_format } : {}),
     slug: d.slug,
     step: d.step as Step,
     phase_index: d.phase_index,
     phase_count_hint: d.phase_count_hint,
+    ...(d.completed_phases
+      ? { completed_phases: d.completed_phases.map((phase) => ({ ...phase })) }
+      : {}),
     rounds: { ...d.rounds },
+    ...(d.review_resets ? { review_resets: { ...d.review_resets } } : {}),
     vcs: d.vcs,
     allow_dirty: d.allow_dirty,
     goal: d.goal,
@@ -315,6 +392,17 @@ export function decodeRunState(
     ),
     package_root: d.package_root,
     reviewer_tree_fingerprint: d.reviewer_tree_fingerprint,
+    ...(d.phase_review_progress
+      ? { phase_review_progress: { ...d.phase_review_progress } }
+      : {}),
+    ...(d.pending_recovery ? { pending_recovery: d.pending_recovery } : {}),
+    ...(d.invalidated_review
+      ? { invalidated_review: d.invalidated_review }
+      : {}),
+    ...(d.plan_review_input
+      ? { plan_review_input: { ...d.plan_review_input } }
+      : {}),
+    ...(d.review_inputs ? { review_inputs: { ...d.review_inputs } } : {}),
     current_phase_package: d.current_phase_package,
     current_code_review: d.current_code_review,
     required_rework: (hasRequiredRework

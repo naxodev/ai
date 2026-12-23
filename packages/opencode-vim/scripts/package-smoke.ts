@@ -1,9 +1,9 @@
 import {
-  appendFile,
   mkdir,
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises"
@@ -11,6 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import {
   checkOpenCodeCompatibility,
+  matchesOpenCodeVersion,
   compatibility,
   hostDependencies,
 } from "../../../scripts/opencode-compatibility.ts"
@@ -137,10 +138,10 @@ try {
   })
   if (
     !openCodeVersion.success ||
-    openCodeVersion.stdout.toString().trim() !== expectedOpenCode
+    !matchesOpenCodeVersion(openCodeVersion.stdout.toString())
   )
     throw new Error(
-      `temporary OpenCode install must provide ${expectedOpenCode}`,
+      `temporary OpenCode install must provide ${expectedOpenCode}, received ${JSON.stringify(openCodeVersion.stdout.toString())}`,
     )
 
   for (const name of Object.keys(hostDependencies)) {
@@ -234,24 +235,22 @@ try {
     "tui.js",
   )
   const reloadMarker = join(work, "reload.log")
-  await writeFile(
-    tuiEntry,
-    `import { appendFileSync } from "node:fs"
+  type Revision = "initial" | "updated"
+  const entry = (
+    revision: Revision,
+  ) => `import { appendFileSync } from "node:fs"
 const marker = process.env.OPENCODE_VIM_SMOKE_MARKER
-if (marker) appendFileSync(marker, "loaded\\n")
+if (marker) appendFileSync(marker, "${revision}\\n")
 export { default } from "./index.js"
-`,
-  )
-  const waitForLoads = async (count: number) => {
+`
+  await writeFile(tuiEntry, entry("initial"))
+  const waitForRevision = async (revision: Revision) => {
     for (let attempt = 0; attempt < 80; attempt++) {
       const loaded = await readFile(reloadMarker, "utf8").catch(() => "")
-      if (
-        loaded.split("\n").filter((line) => line === "loaded").length >= count
-      )
-        return
+      if (loaded.split("\n").includes(revision)) return
       await Bun.sleep(250)
     }
-    throw new Error(`timed out waiting for plugin load ${count}`)
+    throw new Error(`timed out waiting for the ${revision} Vim plugin module`)
   }
 
   const config = join(work, "xdg", "config", "opencode")
@@ -313,7 +312,7 @@ export { default } from "./index.js"
 
     stage = "waiting for INSERT"
     await waitForFooter("INSERT")
-    await waitForLoads(1)
+    await waitForRevision("initial")
     stage = "entering abc"
     runTmux("send-keys", "-t", session, "-l", "abc")
     stage = "leaving insert mode"
@@ -355,8 +354,11 @@ export { default } from "./index.js"
     runTmux("send-keys", "-t", session, "-l", "v")
     await waitForFooter("VISUAL")
     stage = "reloading during visual mode"
-    await appendFile(tuiEntry, "\n")
-    await waitForLoads(2)
+    // Publish a complete edit by rename. Re-importing the original module
+    // cannot satisfy the updated marker, even if startup loads it twice.
+    await writeFile(tuiEntry + ".next", entry("updated"))
+    await rename(tuiEntry + ".next", tuiEntry)
+    await waitForRevision("updated")
     await waitForFooter("VISUAL")
     stage = "restoring undo history after reload"
     runTmux("send-keys", "-t", session, "Escape")

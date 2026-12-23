@@ -1,9 +1,10 @@
+import { resetRoundsWorkflow } from "./reset.ts"
 import { Effect, Exit, Fiber, Latch, Layer, Result } from "effect"
 import { TestClock } from "effect/testing"
 import { describe, expect, test } from "bun:test"
 import { statePath } from "../domain/paths.ts"
 import type { ApneaConfig, RunState } from "../domain/types.ts"
-import { HerdrError, toToolResult } from "../errors.ts"
+import { HerdrError, VcsError, toToolResult } from "../errors.ts"
 import { expectFailure } from "../test/expect-failure.ts"
 import { fakeConfigLayer } from "../test/fake-config.ts"
 import { makeFakeFileSystem } from "../test/fake-file-system.ts"
@@ -11,7 +12,7 @@ import { fakeHerdrLayer } from "../test/fake-herdr.ts"
 import { fakeVcsLayer } from "../test/fake-vcs.ts"
 import { itEffect } from "../test/it-effect.ts"
 import { RunStoreLive } from "../services/run-store.ts"
-import { HerdrLive } from "../services/herdr.ts"
+import { HerdrLive, makeHerdrLive } from "../services/herdr.ts"
 import {
   Process,
   ProcessExitError,
@@ -22,7 +23,7 @@ import {
   decodeGlobalConfig,
   decodeProjectConfig,
 } from "../schema/config.ts"
-import { briefFiles } from "../test/briefs.ts"
+import { briefFiles, planFixture, reviewedPlan } from "../test/briefs.ts"
 import { dispatchWorkflow } from "./dispatch.ts"
 import { waitWorkflow } from "./wait.ts"
 import { abandonWorkflow } from "./abandon.ts"
@@ -83,12 +84,13 @@ const INTERACTIVE_CFG: ApneaConfig = {
 function liveHerdrLayer(
   fakeFs: ReturnType<typeof makeFakeFileSystem>,
   processService: ProcessService,
+  herdr = HerdrLive,
 ) {
   return Layer.mergeAll(
     Layer.provideMerge(RunStoreLive, fakeFs.layer),
     fakeConfigLayer(INTERACTIVE_CFG),
     fakeVcsLayer().layer,
-    HerdrLive.pipe(
+    herdr.pipe(
       Layer.provide(Layer.succeed(Process, Process.of(processService))),
     ),
     TestClock.layer(),
@@ -236,14 +238,85 @@ describe("dispatchWorkflow (fake layers)", () => {
     return Effect.gen(function* () {
       yield* waitWorkflow({}, ROOT)
       expect(savedState(fakeFs).required_rework).toBe("plan")
-      const result = yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+      const result = yield* dispatchWorkflow(
+        { kind: "plan", task_markdown: "Extra instructions" },
+        ROOT,
+      )
       if (!result.ok) throw new Error("plan rework refused")
       const task = fakeFs.files.get(`${ROOT}/${String(result.data?.task)}`)
+      expect(task).toContain("Extra instructions")
       expect(task).toContain(review)
       expect(task).not.toContain(".apnea/artifacts/")
       expect(task).not.toContain("plan-review/round-3.md")
     }).pipe(Effect.provide(layer))
   })
+  for (const kind of ["code", "phase_package", "code_review"] as const) {
+    itEffect(
+      `custom ${kind} instructions cannot hide the package or rework source`,
+      () => {
+        const pkg = ".apnea/artifacts/phase-01/round-1/phase-package.md"
+        const rejection = ".apnea/artifacts/phase-01/round-1/code-review.md"
+        const fake = seedFs(
+          baseState({
+            step:
+              kind === "code"
+                ? "coding"
+                : kind === "phase_package"
+                  ? "phase_packaging"
+                  : "code_review",
+            current_code_review: rejection,
+            current_phase_package: pkg,
+            required_rework: kind === "code_review" ? null : kind,
+          }),
+          { [ROOT + "/" + pkg]: "Original package" },
+        )
+        const { layer } = layerOf(fake, { herdr: { enabled: false } })
+        return Effect.gen(function* () {
+          const result = yield* dispatchWorkflow(
+            { kind, task_markdown: "User priorities" },
+            ROOT,
+          )
+          const task = fake.files.get(`${ROOT}/${String(result.data?.task)}`)
+          expect(task).toContain("User priorities")
+          expect(task).toContain(pkg)
+          if (kind === "code_review") expect(task).toContain("coder-result.md")
+          else expect(task).toContain(rejection)
+        }).pipe(Effect.provide(layer))
+      },
+    )
+  }
+
+  itEffect(
+    "a rejected untracked tree must not be staged before the byte limit check",
+    () => {
+      const pkg = ".apnea/artifacts/phase-01/round-1/phase-package.md"
+      const fs = seedFs(
+        baseState({
+          step: "code_review",
+          vcs: "git",
+          current_phase_package: pkg,
+        }),
+        { [`${ROOT}/${pkg}`]: "phase" },
+      )
+      const { layer, vcs } = layerOf(fs, {
+        vcs: {
+          treeCheck: Effect.fail(
+            new VcsError({
+              message: "untracked fingerprint byte limit exceeded",
+            }),
+          ),
+        },
+      })
+      return Effect.gen(function* () {
+        const result = yield* Effect.result(
+          dispatchWorkflow({ kind: "code_review" }, ROOT),
+        )
+        expectFailure(result, "VcsError")
+        expect(vcs.reviewChecks).toHaveLength(0)
+        expect(savedState(fs).pending_artifact).toBeNull()
+      }).pipe(Effect.provide(layer))
+    },
+  )
   itEffect("wrong step → IllegalTool", () => {
     const fsFake = seedFs(baseState({ step: "committing" }))
     const { layer } = layerOf(fsFake)
@@ -376,7 +449,9 @@ describe("dispatchWorkflow (fake layers)", () => {
   itEffect(
     "reviewer dispatch records reviewer_tree_fingerprint (dirty-reviewer check is worthless without it)",
     () => {
-      const fsFake = seedFs(baseState({ step: "plan_review" }))
+      const fsFake = seedFs(baseState({ step: "plan_review" }), {
+        [ROOT + "/" + planFixture.path]: planFixture.text,
+      })
       const { layer, fakeFs } = layerOf(fsFake, {
         herdr: { enabled: false },
         vcs: { fingerprint: "M some/file.ts" },
@@ -445,12 +520,40 @@ describe("dispatchWorkflow (fake layers)", () => {
         expect(saved.role_panes.planner).toEqual({
           pane_id: "pane-42",
           label: "apnea:planner:abc",
-          profile_fingerprint: '["pi",["pi"]]',
+          profile_fingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
         })
       }).pipe(Effect.provide(layer))
     },
   )
 
+  itEffect(
+    "dispatch passes private flags only to the worker and reuses its pane by digest",
+    () => {
+      const fs = seedFs(baseState())
+      const cfg = {
+        ...INTERACTIVE_CFG,
+        profiles: {
+          pi: { cmd_interactive: ["pi", "--private", "test-secret"] },
+        },
+      }
+      const t = layerOf(fs, { cfg })
+      return Effect.gen(function* () {
+        const first = yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+        expect(t.herdr.interactiveCalls[0]?.cmd).toContain("test-secret")
+        expect(JSON.stringify(first)).not.toContain("test-secret")
+        expect(fs.files.get(statePath(ROOT))).not.toContain("test-secret")
+        const panes = savedState(fs).role_panes
+        fs.files.set(
+          statePath(ROOT),
+          JSON.stringify(baseState({ role_panes: panes })),
+        )
+        yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+        expect(t.herdr.interactiveCalls[1]?.prefer?.pane_id).toBe(
+          panes.planner?.pane_id,
+        )
+      }).pipe(Effect.provide(t.layer))
+    },
+  )
   itEffect(
     "reuses a role pane only while its effective profile and command match",
     () => {
@@ -514,11 +617,15 @@ describe("dispatchWorkflow (fake layers)", () => {
         expect(
           savedState(profileChanged.fakeFs).role_panes.planner
             ?.profile_fingerprint,
-        ).toBe('["alternate",["pi"]]')
+        ).not.toEqual(
+          savedState(matchingFs).role_panes.planner?.profile_fingerprint,
+        )
         expect(
           savedState(commandChanged.fakeFs).role_panes.planner
             ?.profile_fingerprint,
-        ).toBe('["pi",["pi","--new"]]')
+        ).not.toEqual(
+          savedState(matchingFs).role_panes.planner?.profile_fingerprint,
+        )
       })
     },
   )
@@ -631,6 +738,47 @@ describe("dispatchWorkflow (fake layers)", () => {
       }).pipe(Effect.provide(layer))
     },
   )
+
+  for (const cap of [1, 3]) {
+    itEffect(
+      `reset at cap ${cap} keeps the latest plan rejection and grants a new review number`,
+      () => {
+        const file = `.apnea/artifacts/plan-review/round-${cap}.md`
+        const fake = seedFs(
+          baseState({
+            step: "planning",
+            rounds: { plan_review: cap },
+            required_rework: "plan",
+          }),
+          { [`${ROOT}/${file}`]: "latest rejection" },
+        )
+        const { layer } = layerOf(fake, {
+          cfg: { ...INTERACTIVE_CFG, review_round_cap: cap },
+          herdr: { enabled: false },
+        })
+        return Effect.gen(function* () {
+          const blocked = yield* Effect.result(
+            dispatchWorkflow({ kind: "plan" }, ROOT),
+          )
+          expect(expectFailure(blocked, "GateRefused").gate).toBe("round_cap")
+          yield* resetRoundsWorkflow({ gate: "plan_review" }, ROOT)
+          const plan = yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+          expect(plan.data?.round).toBe(cap + 1)
+          expect(fake.files.get(`${ROOT}/${plan.data?.task}`)).toContain(file)
+          fake.files.set(
+            `${ROOT}/${plan.data?.artifact}`,
+            "---\nstatus: done\n---\nRevised",
+          )
+          yield* waitWorkflow({}, ROOT)
+          const review = yield* dispatchWorkflow({ kind: "plan_review" }, ROOT)
+          expect(review.data?.artifact).toBe(
+            `.apnea/artifacts/plan-review/round-${cap + 1}.md`,
+          )
+          expect(fake.files.get(`${ROOT}/${file}`)).toBe("latest rejection")
+        }).pipe(Effect.provide(layer))
+      },
+    )
+  }
 
   itEffect("plan rework advances without the deprecated assertion", () => {
     const fsFake = seedFs(
@@ -917,7 +1065,10 @@ describe("dispatchWorkflow (fake layers)", () => {
   itEffect(
     "review status done without verdict remains incomplete and reaches liveness validation",
     () => {
-      const fsFake = seedFs(baseState({ step: "code_review" }))
+      const fsFake = seedFs(baseState({ step: "code_review" }), {
+        [ROOT + "/.apnea/artifacts/phase-01/round-1/phase-package.md"]:
+          "Original package",
+      })
       const first = layerOf(fsFake)
       return Effect.gen(function* () {
         yield* dispatchWorkflow({ kind: "code_review" }, ROOT)
@@ -950,6 +1101,34 @@ describe("dispatchWorkflow (fake layers)", () => {
     },
   )
 
+  itEffect(
+    "redelivering a legacy review without recorded inputs isolates a delayed verdict",
+    () => {
+      const pending = ".apnea/artifacts/phase-01/round-1/code-review.md"
+      const pkg = ".apnea/artifacts/phase-01/round-1/phase-package.md"
+      const f = seedFs(
+        baseState({
+          step: "code_review",
+          pending_role: "reviewer",
+          pending_delivery: "manual",
+          pending_artifact: pending,
+          current_phase_package: pkg,
+        }),
+        { [ROOT + "/" + pkg]: "old package" },
+      )
+      const { layer } = layerOf(f, { herdr: { enabled: false } })
+      return Effect.gen(function* () {
+        const next = yield* dispatchWorkflow(
+          { kind: "code_review", redeliver: true },
+          ROOT,
+        )
+        expect(next.data?.artifact).not.toBe(pending)
+        expect(savedState(f).pending_artifact).toBe(
+          next.data?.artifact as string,
+        )
+      }).pipe(Effect.provide(layer))
+    },
+  )
   itEffect("complete manual artifact refuses explicit redelivery", () => {
     const fsFake = seedFs(baseState({ step: "planning" }))
     const manual = layerOf(fsFake, { herdr: { enabled: false } })
@@ -1050,6 +1229,9 @@ describe("dispatchWorkflow (fake layers)", () => {
               : ".apnea/artifacts/phase-01/round-1/code-review.md"
           const state = baseState({
             step: testCase.step,
+            ...(testCase.kind === "plan_review"
+              ? { plan_review_input: reviewedPlan }
+              : {}),
             rounds:
               testCase.kind === "plan_review"
                 ? { plan_review: 1 }
@@ -1061,6 +1243,7 @@ describe("dispatchWorkflow (fake layers)", () => {
             pending_pane_label: "apnea:reviewer:existing",
           })
           const files = {
+            [ROOT + "/" + planFixture.path]: planFixture.text,
             [`${ROOT}/${artifact}`]: `---\n${testCase.frontmatter}\n---\nReview body.\n`,
           }
           const redeliveryFs = seedFs(state, files)
@@ -1331,6 +1514,7 @@ describe("dispatchWorkflow (fake layers)", () => {
               step: testCase.step,
               role_panes: { [testCase.role]: remembered },
             }),
+            { [ROOT + "/" + planFixture.path]: planFixture.text },
           )
           const testLayer = layerOf(fsFake, {
             cfg,
@@ -1810,6 +1994,94 @@ describe("dispatchWorkflow — brief resolution", () => {
 })
 
 describe("dispatchWorkflow through the real Herdr adapter", () => {
+  for (const outcome of [
+    "working",
+    "idle",
+    "shell",
+    "blocked after preparation",
+  ] as const) {
+    itEffect(`Herdr 0.9.3 silent input acknowledgments: ${outcome}`, () => {
+      const f = seedFs(baseState())
+      const input: string[] = []
+      const closed: string[] = []
+      let launched = false
+      let sent = false
+      const transport: ProcessService = {
+        runRaw: () => Effect.die("unexpected raw command"),
+        run: ({ args = [] }) =>
+          Effect.sync(() => {
+            if (args[0] === "pane" && args[1] === "run") {
+              const text = args[3]!
+              input.push(text)
+              if (text.startsWith("You are the planner.")) sent = true
+              else launched = true
+              return { exitCode: 0, stdout: "", stderr: "" }
+            }
+            if (args[1] === "send-keys")
+              throw Error("Never replay uncertain input")
+            if (args[1] === "close") closed.push(args[2]!)
+            const status =
+              input.includes("/vimmode off") &&
+              outcome === "blocked after preparation"
+                ? "blocked"
+                : launched && outcome === "shell"
+                  ? "unknown"
+                  : sent && outcome === "working"
+                    ? "working"
+                    : "idle"
+            const data =
+              args[1] === "layout"
+                ? { layout: { panes: [] } }
+                : { pane: { pane_id: "fixture", agent_status: status } }
+            return { exitCode: 0, stdout: JSON.stringify(data), stderr: "" }
+          }),
+      }
+      return withHerdrEnvironment(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            Effect.result(dispatchWorkflow({ kind: "plan" }, ROOT)),
+          )
+          yield* TestClock.adjust(120_000)
+          const result = yield* Fiber.join(fiber)
+          if (outcome === "shell" || outcome === "blocked after preparation") {
+            expect(expectFailure(result, "HerdrError").message).toContain(
+              "never reported ready",
+            )
+            expect(closed).toEqual(["fixture"])
+            expect(sent).toBe(false)
+            expect(savedState(f).pending_artifact).toBeNull()
+          } else {
+            if (Result.isFailure(result)) throw result.failure
+            expect(
+              input.filter((text) => text.startsWith("You are the planner.")),
+            ).toHaveLength(1)
+            expect(result.success.data?.launch).toMatchObject({
+              prompt_accepted: outcome === "working",
+              prompt_attempts: 1,
+            })
+            if (outcome === "idle")
+              expect(result.success.ok && result.success.message).toContain(
+                "acceptance unconfirmed",
+              )
+            expect(savedState(f).pending_pane_id).toBe("fixture")
+            expect(closed).toEqual([])
+          }
+        }).pipe(
+          Effect.provide(
+            liveHerdrLayer(
+              f,
+              transport,
+              outcome === "blocked after preparation"
+                ? makeHerdrLive({
+                    beforeInteractivePrompt: () => "/vimmode off",
+                  })
+                : HerdrLive,
+            ),
+          ),
+        ),
+      )
+    })
+  }
   for (const failure of [null, "persistence", "split"] as const) {
     itEffect(
       failure
@@ -2250,4 +2522,121 @@ describe("dispatchWorkflow through the real Herdr adapter", () => {
       }).pipe(Effect.provide(liveHerdrLayer(fakeFs, processService))),
     )
   })
+})
+
+describe("stalled code reviews", () => {
+  const gate = "phase-01/code_review"
+  const review = ".apnea/artifacts/phase-01/round-2/code-review.md"
+  const rejected =
+    "---\nstatus: done\nverdict: CHANGES_REQUIRED\n---\nThe acceptance test still fails."
+  const pending = (extra: Partial<RunState> = {}) =>
+    baseState({
+      step: "code_review",
+      rounds: { [gate]: 2 },
+      pending_artifact: review,
+      pending_role: "reviewer",
+      reviewer_tree_fingerprint: "same",
+      current_phase_package:
+        ".apnea/artifacts/phase-01/round-1/phase-package.md",
+      phase_review_progress: {
+        rejected_tree: "same",
+        recovery_round: null,
+        decision: null,
+      },
+      ...extra,
+    })
+  itEffect(
+    "the same rejected change goes back to the planner once, then a human decides",
+    () => {
+      const fs = seedFs(pending(), { [ROOT + "/" + review]: rejected })
+      const { layer } = layerOf(fs, {
+        vcs: { fingerprint: "same" },
+        cfg: { ...INTERACTIVE_CFG, review_round_cap: 5 },
+        herdr: { enabled: false },
+      })
+      return Effect.gen(function* () {
+        const result = yield* waitWorkflow({}, ROOT)
+        expect(result.data?.next_args).toEqual({ kind: "phase_package" })
+        for (const kind of ["phase_package", "code", "code_review"] as const) {
+          const sent = yield* dispatchWorkflow({ kind }, ROOT)
+          expect(sent.data?.round).toBe(3)
+          fs.files.set(
+            ROOT + "/" + sent.data?.artifact,
+            kind === "code_review"
+              ? rejected
+              : "---\nstatus: done\n---\nTried another approach.",
+          )
+          const response = yield* waitWorkflow({}, ROOT)
+          if (kind === "code_review") {
+            expect(response.data?.human_next).toContain(
+              "apnea reset-rounds " + gate,
+            )
+            expect(response.data?.next).toBeUndefined()
+          }
+        }
+        const refused = yield* Effect.result(
+          dispatchWorkflow({ kind: "code" }, ROOT),
+        )
+        expect(expectFailure(refused, "GateRefused").gate).toBe(
+          "scope_decision",
+        )
+        yield* resetRoundsWorkflow({ gate }, ROOT)
+        expect(savedState(fs).phase_review_progress).toBeUndefined()
+        expect(
+          (yield* dispatchWorkflow({ kind: "code" }, ROOT)).data?.round,
+        ).toBe(4)
+        expect(fs.files.get(ROOT + "/" + review)).toBe(rejected)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+  for (const [progress, kind] of [
+    ["advanced", "code"],
+    ["stalled", "phase_package"],
+    ["invalid", null],
+  ] as const)
+    itEffect(
+      `explicit review progress ${progress} is validated before assigning rework`,
+      () => {
+        const fs = seedFs(pending(), {
+          [ROOT + "/" + review]: rejected.replace(
+            "status: done",
+            "status: done\nprogress: " + progress,
+          ),
+        })
+        const { layer } = layerOf(fs, { vcs: { fingerprint: "same" } })
+        return Effect.gen(function* () {
+          const result = yield* Effect.result(waitWorkflow({}, ROOT))
+          if (!kind) {
+            expectFailure(result, "ArtifactInvalid")
+            expect(savedState(fs).pending_artifact).toBe(review)
+            return
+          }
+          if (Result.isFailure(result)) throw result.failure
+          expect(result.success.data?.next_args).toEqual({ kind })
+        }).pipe(Effect.provide(layer))
+      },
+    )
+  itEffect(
+    "planner recovery never adds a round beyond the configured human allowance",
+    () => {
+      const fs = seedFs(pending(), { [ROOT + "/" + review]: rejected })
+      const { layer } = layerOf(fs, {
+        vcs: { fingerprint: "same" },
+        cfg: { ...INTERACTIVE_CFG, review_round_cap: 2 },
+        herdr: { enabled: false },
+      })
+      return Effect.gen(function* () {
+        const result = yield* waitWorkflow({}, ROOT)
+        expect(result.data?.human_next).toContain("apnea reset-rounds " + gate)
+        const denied = yield* Effect.result(
+          dispatchWorkflow({ kind: "phase_package" }, ROOT),
+        )
+        expect(expectFailure(denied, "GateRefused").gate).toBe("round_cap")
+        yield* resetRoundsWorkflow({ gate }, ROOT)
+        const sent = yield* dispatchWorkflow({ kind: "phase_package" }, ROOT)
+        expect(sent.data?.round).toBe(3)
+        expect(fs.files.get(ROOT + "/" + sent.data?.task)).toContain(review)
+      }).pipe(Effect.provide(layer))
+    },
+  )
 })

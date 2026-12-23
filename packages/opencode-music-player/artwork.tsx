@@ -25,6 +25,7 @@ import {
   kittyImageId,
   kittyPlace,
   writeGraphics,
+  prepareGraphics,
 } from "./kitty-graphics.ts"
 import {
   createTmuxOffsetCache,
@@ -39,6 +40,8 @@ type NativeArtworkRuntime = {
   latestOwner: number
   state: NativeArtworkState
   identity: string
+  png: string
+  cleanup?: ReturnType<typeof setTimeout>
 }
 const defaultOwnershipScope = { latestOwner: 0 }
 const nativeArtworkRuntimes = new WeakMap<CliRenderer, NativeArtworkRuntime>()
@@ -50,6 +53,7 @@ function nativeArtworkRuntime(renderer: CliRenderer): NativeArtworkRuntime {
     latestOwner: 0,
     state: { transmitted: 0, placement: null },
     identity: "",
+    png: "",
   }
   nativeArtworkRuntimes.set(renderer, created)
   return created
@@ -69,6 +73,37 @@ export function cleanupNativeArtwork(
   remove: () => void,
 ): void {
   if (ownership.isCurrent()) remove()
+}
+
+// Keep one retry per renderer. No frame callbacks arrive after an unmount,
+// and a busy native session can reject a delete for several seconds.
+function scheduleRemoval(
+  renderer: CliRenderer,
+  runtime: NativeArtworkRuntime,
+  ownership: NativeArtworkOwnership,
+) {
+  if (!ownership.isCurrent()) return
+  let delay = 8
+  const remove = () =>
+    cleanupNativeArtwork(ownership, () => {
+      delete runtime.cleanup
+      if (renderer.isDestroyed) return
+      if (
+        runtime.state.transmitted !== 0 &&
+        !writeGraphics(renderer, kittyDelete(nativeArtworkImageId))
+      ) {
+        runtime.cleanup = setTimeout(remove, delay)
+        runtime.cleanup.unref()
+        delay = Math.min(delay * 2, 500)
+        return
+      }
+      runtime.state = { transmitted: 0, placement: null }
+      runtime.identity = ""
+      runtime.png = ""
+    })
+  // Give the first delete a chance to run even when the last view is closed.
+  // Only retries are unreferenced so they cannot hold the host open.
+  runtime.cleanup = setTimeout(remove, 0)
 }
 
 export function imageIdForArtwork(_artworkId: string): number {
@@ -110,6 +145,10 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
   const renderer = props.context.renderer
   const runtime = nativeArtworkRuntime(renderer)
   const ownership = claimNativeArtworkOwnership(runtime)
+  if (runtime.cleanup) {
+    clearTimeout(runtime.cleanup)
+    delete runtime.cleanup
+  }
   let container: BoxRenderable | undefined
   let paintPending = false
   let disposed = false
@@ -122,6 +161,7 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     pngDimensions(props.artwork.png_base64),
   )
 
+  let blockedDisplay: { key: string; send: () => boolean } | undefined
   const applyAction = (action: NativeArtworkPlacementAction): boolean => {
     const renderer = props.context.renderer
     switch (action.type) {
@@ -130,15 +170,28 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
       case "delete-placement":
         return writeGraphics(renderer, kittyDeletePlacement(action.imageId))
       case "transmit-and-display": {
-        const commands = kittyDisplayPng(
-          props.artwork.png_base64,
+        const key = JSON.stringify([
+          props.artwork.id,
           action.imageId,
           action.x,
           action.y,
           action.width,
           action.height,
-        )
-        return writeGraphics(renderer, commands)
+        ])
+        if (blockedDisplay?.key !== key) {
+          const commands = kittyDisplayPng(
+            props.artwork.png_base64,
+            action.imageId,
+            action.x,
+            action.y,
+            action.width,
+            action.height,
+          )
+          blockedDisplay = { key, send: prepareGraphics(renderer, commands) }
+        }
+        if (!blockedDisplay.send()) return false
+        blockedDisplay = undefined
+        return true
       }
       case "place":
         return writeGraphics(
@@ -283,7 +336,11 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     if (awaitingResizeGeometry && geometry === null && kittySupported) return
     awaitingResizeGeometry = false
 
-    if (runtime.identity !== props.artwork.id) {
+    if (
+      runtime.identity !== props.artwork.id ||
+      runtime.png !== props.artwork.png_base64
+    ) {
+      blockedDisplay = undefined
       // Delete the previous placement before committing a new cover identity.
       if (!clearPlacement()) return
       if (
@@ -294,6 +351,7 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
       )
         return
       runtime.identity = props.artwork.id
+      runtime.png = props.artwork.png_base64
       runtime.state = { transmitted: 0, placement: null }
     }
 
@@ -345,15 +403,8 @@ export function AlbumArtwork(props: { context: Context; artwork: Artwork }) {
     disposed = true
     renderer.off("frame", scheduleNativeImage)
     renderer.off("resize", invalidateForResize)
-    // A replacement mount claims ownership before the next task runs.
-    setTimeout(() => {
-      cleanupNativeArtwork(ownership, () => {
-        if (!renderer.isDestroyed)
-          writeGraphics(renderer, kittyDelete(nativeArtworkImageId))
-        runtime.state = { transmitted: 0, placement: null }
-        runtime.identity = ""
-      })
-    }, 0)
+    blockedDisplay = undefined
+    scheduleRemoval(renderer, runtime, ownership)
   })
 
   return (

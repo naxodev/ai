@@ -1,3 +1,4 @@
+import { inspectEvidence } from "./history.ts"
 import { createHash, randomUUID } from "node:crypto"
 import { Effect, Result } from "effect"
 import { statePath } from "../domain/paths.ts"
@@ -18,6 +19,7 @@ export type AbandonParams = {
 export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
   params: AbandonParams,
   root: string,
+  operation: "finish" | "abandon" = "abandon",
 ) {
   const fs = yield* FileSystem
   const store = yield* RunStore
@@ -25,15 +27,43 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
   if (!(yield* fs.projectPathExists(root, source)))
     return yield* new NoRunState({})
   const fingerprint = yield* fs.fingerprintProjectFile(root, source)
-  const token = createHash("sha256")
+  const finish = operation === "finish"
+  const confirmation = createHash("sha256")
+    .update(operation)
+    .update("\0")
     .update(root)
     .update("\0")
     .update(fingerprint)
-    .digest("hex")
   const loaded = yield* Effect.result(store.require(root))
   if (Result.isFailure(loaded) && loaded.failure._tag !== "StateCorrupt")
     return yield* loaded.failure
   const state = Result.isSuccess(loaded) ? loaded.success : null
+  if (finish) {
+    if (
+      !state ||
+      state.step !== "done" ||
+      state.pending_commit ||
+      state.pending_artifact ||
+      state.pending_role ||
+      state.pending_delivery ||
+      state.pending_pane_id
+    )
+      return yield* new GateRefused({
+        gate: "finish",
+        message:
+          "Finish requires a done run with no pending work. Resume the run first.",
+      })
+    const evidence = yield* inspectEvidence(state, root, "finish")
+    if (evidence.unavailable.length)
+      return yield* new GateRefused({
+        gate: "finish",
+        message:
+          "Restore missing or invalid completion evidence before finishing. " +
+          evidence.unavailable.join(", "),
+      })
+    confirmation.update(JSON.stringify(evidence.fingerprints))
+  }
+  const token = confirmation.digest("hex")
   const preview = {
     confirmation: token,
     run_id: state?.run_id ?? null,
@@ -44,8 +74,9 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
     pending_delivery: state?.pending_delivery ?? null,
     pending_commit: state?.pending_commit ?? null,
     last_error: state?.last_error ?? null,
-    acquired_panes:
-      state?.acquired_panes ?? Object.values(state?.role_panes ?? {}),
+    acquired_panes: (
+      state?.acquired_panes ?? Object.values(state?.role_panes ?? {})
+    ).map(({ pane_id, label }) => ({ pane_id, label })),
     termination:
       "unproven: done, idle, and missing panes do not establish worker exit",
     evidence: state?.run_id
@@ -54,14 +85,14 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
   }
   if (!params.confirm)
     return ok(
-      `Abandon preview: ${JSON.stringify(preview, null, 2)}\nStop all work for this run, including replaced panes, manual workers, and descendants. Then use abandon --confirm=${token} --stopped-work${state ? "" : " --acknowledge-corrupt"}. Corrupt acknowledgment accepts unknown ownership and commit recovery risks.`,
+      `${finish ? "Finish" : "Abandon"} preview: ${JSON.stringify(preview, null, 2)}\nStop all work for this run, including replaced panes, manual workers, and descendants. Then use ${operation} --confirm=${token} --stopped-work${state ? "" : " --acknowledge-corrupt"}. Corrupt acknowledgment accepts unknown ownership and commit recovery risks.`,
       preview,
     )
   const refuse = (message: string) =>
-    new GateRefused({ gate: "abandon", message, details: preview })
+    new GateRefused({ gate: operation, message, details: preview })
   if (params.confirm !== token)
     return yield* refuse(
-      "State changed since preview. Preview again before confirming.",
+      "State changed since preview or the completion evidence changed. Preview again before confirming.",
     )
   if (state?.pending_commit)
     return yield* refuse(
@@ -117,7 +148,7 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
       JSON.stringify(results, null, 2),
     )
     return yield* new GateRefused({
-      gate: "abandon",
+      gate: operation,
       message:
         "Close attempts recorded. Termination remains unproven; verify all workers and descendants stopped, then confirm with --stopped-work without --stop-panes.",
       details: { ...preview, audit, results },
@@ -127,13 +158,17 @@ export const abandonWorkflow = Effect.fn("abandonWorkflow")(function* (
     return yield* refuse(
       "Worker termination is unproven. Stop all run work and explicitly attest with --stopped-work. State retained.",
     )
-  const backup = yield* store.abandon(root, {
+  const outcome = finish ? "completed" : "abandoned"
+  const backup = yield* store.archive(root, outcome, {
+    outcome,
     ...preview,
     stopped_work: "human attested all run workers and descendants stopped",
     acknowledge_corrupt: params.acknowledge_corrupt === true,
   })
   return ok(
-    `Abandoned run; exact state retained at ${backup}. Task and artifact evidence remains at its original paths.`,
-    { backup, audit: `${backup}.audit.json`, ...preview },
+    finish
+      ? `Completed run archived at ${backup}. Use apnea history to find the evidence.`
+      : `Abandoned run; exact state retained at ${backup}. Task and artifact evidence remains at its original paths.`,
+    { backup, audit: `${backup}.audit.json`, outcome, ...preview },
   )
 })

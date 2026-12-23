@@ -77,32 +77,45 @@ export function kittyImageId(key: string): number {
 
 type SerializedRendererWriter = {
   writeOut?: (chunk: string) => unknown
+  nativeSession?: { write?: (bytes: Uint8Array) => boolean }
 }
 
-/**
- * OpenTUI 0.5.12 keeps writeOut private, but OpenCode 2.0.18 uses it to queue
- * one complete output transaction with its native renderer thread. Do not use
- * raw stdout here: it can interleave cursor frames with a Kitty transfer.
- */
+/** Queue the complete transaction with the renderer so frames cannot split it. */
 export function writeGraphics(
   renderer: CliRenderer,
   data: string | readonly string[],
 ): boolean {
-  // SAFETY: OpenCode 2.0.18's pinned renderer has private writeOut; the runtime guard verifies it is callable.
+  return prepareGraphics(renderer, data)()
+}
+
+/** Retain the serialized bytes only while a renderer is rejecting the transaction. */
+export function prepareGraphics(
+  renderer: CliRenderer,
+  data: string | readonly string[],
+): () => boolean {
+  // SAFETY: OpenTUI exposes different private queues across host versions.
   const target = renderer as unknown as SerializedRendererWriter
-  if (typeof target.writeOut !== "function") return false
   const commands = typeof data === "string" ? [data] : data
   const output = (value: string) =>
     process.env.TMUX && !process.env.HERDR_ENV ? tmuxPassthrough(value) : value
 
-  try {
-    // Preserve per-command tmux wrappers, but queue the full Kitty transaction.
-    // This includes its saved/restored cursor and cannot race a native frame.
-    target.writeOut.call(renderer, commands.map(output).join(""))
-    // OpenTUI's direct-stream fallback can return false for backpressure after
-    // accepting data. A non-throwing host hook has accepted this transaction.
-    return true
-  } catch {
-    return false
+  const transaction = commands.map(output).join("")
+  let bytes: Buffer | undefined
+  return () => {
+    try {
+      if (typeof target.writeOut === "function") {
+        // The legacy stream can signal backpressure after accepting the bytes.
+        target.writeOut(transaction)
+        return true
+      }
+      // OpenCode 2.6.7 rejects a full queue before accepting any bytes.
+      // Leave the fallback visible and retry on the next frame.
+      return (
+        target.nativeSession?.write?.((bytes ??= Buffer.from(transaction))) ===
+        true
+      )
+    } catch {
+      return false
+    }
   }
 }

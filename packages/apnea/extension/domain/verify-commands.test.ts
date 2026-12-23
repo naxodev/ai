@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, test } from "bun:test"
 import {
   extractVerifyBlocks,
@@ -6,6 +7,68 @@ import {
 } from "./verify-commands.ts"
 
 describe("extractVerifyBlocks", () => {
+  test("the planner example selects both checks and excludes setup instructions", () => {
+    const brief = readFileSync(
+      new URL("../../briefs/planner.md", import.meta.url),
+      "utf8",
+    )
+    const source = brief.split("````markdown\n")[1]?.split("\n````")[0]
+    expect(
+      extractVerifyBlocks(source ?? "", "section").map((block) =>
+        block.source.trim(),
+      ),
+    ).toEqual(["bun run typecheck", "bun test"])
+  })
+  test("a mixed or nested check cannot be silently dropped in favor of a passing one", () => {
+    const passing = "## Verify commands\n~~~sh\ntrue\n~~~\n"
+    for (const section of [
+      "## Verification\n~~~bash\nfalse\n~~~\n" + passing,
+      passing + "## Verification commands\n~~~sh\nfalse\n~~~\n",
+      passing + "- Test\n    ~~~sh\n    false\n    ~~~\n",
+      passing + "\t~~~sh\n\tfalse\n\t~~~",
+      passing + "> ~~~bash\n> false\n> ~~~",
+      passing + "- ~~~sh\n  false\n  ~~~",
+    ])
+      expect(extractVerifyBlocks(section, "section")).toEqual([])
+    expect(
+      extractVerifyBlocks("## Verification\n~~~sh\nfalse\n~~~\n" + passing),
+    ).toEqual([{ interpreter: "sh", source: "true\n" }])
+    expect(
+      extractVerifyBlocks(
+        passing + "## Setup\n    ~~~sh\n    false\n    ~~~",
+        "section",
+      ),
+    ).toHaveLength(1)
+    const script = "cat <<'EOF'\n    ```sh\n    false\n    ```\nEOF\n"
+    expect(
+      extractVerifyBlocks(
+        "## Verify commands\n~~~bash\n" + script + "~~~",
+        "section",
+      ),
+    ).toEqual([{ interpreter: "bash", source: script }])
+  })
+
+  for (const prefix of [
+    "> > ",
+    "> 1. ",
+    ">  - > ",
+    " ",
+    "  ",
+    "   ",
+    "**Checks**\n> ",
+  ]) {
+    test(`a passing check cannot hide a nested failure after ${JSON.stringify(prefix)}`, () => {
+      const text =
+        "## Verify commands\n~~~sh\ntrue\n~~~\n" +
+        prefix +
+        "~~~sh\n" +
+        prefix +
+        "false\n" +
+        prefix +
+        "~~~"
+      expect(extractVerifyBlocks(text, "section")).toEqual([])
+    })
+  }
   test("preserves a fenced script exactly", () => {
     const source = `verify_file() {
   local expected="hello world"
@@ -204,6 +267,21 @@ echo excluded
     expect(extractVerifyBlocks(pkg)).toEqual([
       { interpreter: "sh", source: "echo first\n" },
       { interpreter: "bash", source: "echo nested\n" },
+    ])
+  })
+
+  test("new packages reject an ambiguous bold divider instead of silently omitting a failed check", () => {
+    const text =
+      "## Verify commands\n~~~sh\ntrue\n~~~\n**Integration**\n~~~sh\nfalse\n~~~\n"
+    expect(extractVerifyBlocks(text, "section")).toEqual([])
+    expect(
+      extractVerifyBlocks(
+        text.replace("**Integration**", "### Integration"),
+        "section",
+      ),
+    ).toEqual([
+      { interpreter: "sh", source: "true\n" },
+      { interpreter: "sh", source: "false\n" },
     ])
   })
 

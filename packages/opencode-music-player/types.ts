@@ -1,5 +1,6 @@
 import type {
   PlayerState as CorePlayerState,
+  SeekObservation,
   Track as CoreTrack,
 } from "@naxodev/music-core"
 import {
@@ -10,6 +11,8 @@ import {
 
 export type { Device, MusicError } from "@naxodev/music-core"
 export { formatMs, isMac }
+
+export type { ArtworkMode } from "@naxodev/music-core"
 
 export type Artwork = {
   id: string
@@ -42,6 +45,7 @@ export type ArtworkPresentationListener = (
 export type Track = CoreTrack & {
   artwork: Artwork | null
   artwork_loading?: boolean
+  artwork_disabled?: boolean
   /** Host-only catalog duration; never replaces daemon playback metadata. */
   artwork_duration_ms?: number
 }
@@ -76,7 +80,8 @@ export type SessionMedia = {
   pause: () => Promise<unknown>
   next: () => Promise<unknown>
   previous: () => Promise<unknown>
-  seek: (positionMs: number) => Promise<unknown>
+  seekObservation?: () => SeekObservation | undefined
+  seek: (positionMs: number, observation?: SeekObservation) => Promise<unknown>
   subscribe: (listener: SessionMediaListener) => SessionMediaDisposer
   subscribePresentation: (
     listener: ArtworkPresentationListener,
@@ -155,6 +160,7 @@ export function mergePlayerSnapshot(
   if (
     !current ||
     !next ||
+    next.artwork_disabled ||
     current.name !== next.name ||
     current.artists !== next.artists ||
     current.album !== next.album ||

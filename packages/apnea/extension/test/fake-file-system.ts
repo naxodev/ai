@@ -54,6 +54,10 @@ export function makeFakeFileSystem(
   }
 
   const service: FileSystemService = {
+    projectFileSize: (_root, path) =>
+      files.has(path)
+        ? Effect.succeed(Buffer.byteLength(files.get(path)!))
+        : Effect.fail(new ConfigError({ message: "missing file", path })),
     fingerprintProjectFile: (_root, path) =>
       boundedRead(path, 64 * 1024 * 1024).pipe(
         Effect.map((value) => createHash("sha256").update(value).digest("hex")),
@@ -117,6 +121,13 @@ export function makeFakeFileSystem(
     readProjectFile: (_root, path, limit = PERSISTED_INPUT_MAX_BYTES) =>
       boundedRead(path, limit),
 
+    listProjectDirectory: (_root, directory) =>
+      Effect.sync(() =>
+        [...files.keys()]
+          .filter((name) => name.startsWith(directory + "/"))
+          .map((name) => name.slice(directory.length + 1))
+          .filter((name) => !name.includes("/")),
+      ),
     projectPathExists: (_root, path) =>
       Effect.sync(() => files.has(path) || dirs.has(path)),
 

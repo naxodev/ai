@@ -44,6 +44,7 @@ export type ResolvedArtwork = {
 };
 
 export type ArtworkPresentation =
+	| { readonly kind: "off" }
 	| { readonly kind: "empty" }
 	| { readonly kind: "loading" }
 	| { readonly kind: "unavailable" }
@@ -63,7 +64,7 @@ export function trackArtworkIdentity(
 	track: NonNullable<PlayerState["track"]>,
 ): ArtworkIdentity {
 	return {
-		id: track.id || track.uri || track.name,
+		id: track.id,
 		name: track.name,
 		artists: track.artists,
 		album: track.album,
@@ -268,6 +269,7 @@ function shouldFallbackToCatalog(presentation: ArtworkPresentation): boolean {
 }
 
 export type ResolveArtworkOptions = {
+	catalog?: boolean;
 	identity: ArtworkIdentity;
 	/** Load native artwork from the single session client. */
 	loadNative: () => Promise<ArtworkResult>;
@@ -296,7 +298,10 @@ export async function resolveArtworkPresentation(
 
 	let nativePresentation: ArtworkPresentation = { kind: "unavailable" };
 	try {
-		const result = await loadNative();
+		// A synthetic URI cannot identify a native recording at the daemon.
+		const result: ArtworkResult = identity.id
+			? await loadNative()
+			: { type: "unavailable" };
 		if (signal.aborted) return { kind: "unavailable" };
 		nativePresentation = presentArtworkResult(result, getDimensions);
 		if (
@@ -316,7 +321,8 @@ export async function resolveArtworkPresentation(
 		nativePresentation = { kind: "unavailable" };
 	}
 
-	if (!shouldFallbackToCatalog(nativePresentation)) return nativePresentation;
+	if (options.catalog === false || !shouldFallbackToCatalog(nativePresentation))
+		return nativePresentation;
 
 	const catalog = await resolveCatalogArtwork(
 		catalogTargetFromIdentity(identity),

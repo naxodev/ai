@@ -244,6 +244,23 @@ describe("mergePlayer", () => {
 })
 
 describe("sameTrackIdentity", () => {
+  test("album and duration distinguish recordings when provider ids are sparse or reused", () => {
+    for (const id of ["", "reused"]) {
+      const original = track({ id, name: "Song" })
+      expect(sameTrackIdentity(original, { ...original, album: "Live" })).toBe(
+        false,
+      )
+      expect(
+        sameTrackIdentity(original, { ...original, duration_ms: 181_001 }),
+      ).toBe(false)
+      expect(
+        sameTrackIdentity(original, { ...original, duration_ms: 181_000 }),
+      ).toBe(true)
+      expect(
+        sameTrackIdentity(original, { ...original, duration_ms: 0, album: "" }),
+      ).toBe(true)
+    }
+  })
   test("accepts missing-to-known enrichment without hiding known conflicts", () => {
     const incomplete = track({ id: "reused", name: "Song", artists: "" })
     const enriched = track({ id: "reused", name: "Song", artists: "Artist" })

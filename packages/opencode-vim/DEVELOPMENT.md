@@ -51,3 +51,7 @@ the pinned OpenCode dependencies.
 - Provider processes are terminated after two seconds and during plugin cleanup.
 - Availability and process failures must remain outside the editing path. They
   may produce one public UI warning but cannot change register or editor state.
+
+## Long prompts
+
+Run `bun packages/opencode-vim/scripts/benchmark-line-end.ts` from the repository root. It measures the same short first line before increasingly large pasted text. Use the same Bun version and computer for comparisons. The harness measures editing without terminal rendering.

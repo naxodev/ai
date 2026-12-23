@@ -48,11 +48,14 @@ start
       APPROVED → dispatch phase_package → wait
   → dispatch code → wait
   → dispatch code_review → wait
-      CHANGES_REQUIRED → dispatch code → wait → code_review …
+      CHANGES_REQUIRED, rework=phase_package → dispatch phase_package → wait → code …
+      CHANGES_REQUIRED, rework=code or omitted → dispatch code → wait → code_review …
       APPROVED → workflow_commit_phase
   → more phases? → phase_package …
   → else → dispatch pr_description → wait → done
 ```
+
+Use `data.next` and `data.next_args` from the engine. Stop when `human_next` is present. Report the requested action to the human and never run it yourself.
 
 Follow `@naxodev/apnea/briefs/orchestrator.md` and `@naxodev/apnea/docs/protocol/overview.md`.
 

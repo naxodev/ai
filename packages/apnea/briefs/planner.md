@@ -21,11 +21,12 @@ Include:
 - per phase: intent, files likely touched, acceptance checks, **verify commands**, dependencies, non-goals
 - definition of done for the whole run
 
-Front-matter:
+Set `phase_count` to the number of phases in this plan. Update the count when revising the plan. For a two-phase plan, use this header.
 
 ```yaml
 ---
 status: done
+phase_count: 2
 ---
 ```
 
@@ -41,11 +42,25 @@ Only the **current** phase, detailed enough for a weaker coder:
 
 Front-matter: `status: done` only.
 
+Write one level-two heading named `Verify commands`. Put each runnable check in a fenced `sh`, `bash`, or `shell` block. Start fences at the left margin, outside lists and quotes. Keep all checks under the same heading. Replace the following example with the project's actual checks. Put setup examples under a separate level-two heading.
+
+````markdown
+## Verify commands
+
+```sh
+bun run typecheck
+```
+
+```bash
+bun test
+```
+````
+
 When code review requests `rework: phase_package`, revise the package at the newly tasked round path. Read the cited review, preserve approved-plan scope, and do not overwrite the prior round's package.
 
 ### PR description (`pr-description.md`)
 
-When tasked at terminus: summarize phases delivered, test plan, residual risk. Front-matter: `status: done` only.
+At the end of the run, summarize the phases delivered, the test plan and residual risks. Include only `status: done` in the header.
 
 ## Rules
 

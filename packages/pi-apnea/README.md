@@ -9,7 +9,7 @@ Pi adapter for the [Apnea workflow engine](../apnea/README.md). It registers Apn
 - Bun within core's declared runtime range for the transitive `apnea` executable
 - Herdr and at least one supported agent CLI, as documented by [`@naxodev/apnea`](../apnea/README.md#requirements)
 
-Pi 1.3 and later 1.x releases are supported alongside the existing legacy host range. Package checks install Pi 1.3.0 and 0.87.1 separately. Each check loads the packed extension, verifies command registration, and executes `workflow_status` without a model request.
+Pi 1.3 and later 1.x releases are supported alongside the existing legacy host range. Package checks install Pi 1.11.0 and 0.87.1 separately. Each check loads the packed extension, verifies command registration, and executes `workflow_status` without a model request.
 
 ## Install
 
@@ -35,13 +35,16 @@ Run these commands inside Pi:
 
 ```text
 /apnea setup
+/apnea doctor
 /apnea start describe the implementation goal
 /apnea status
 ```
 
-`setup` creates global profiles in `~/.config/apnea/config.json`. `start` begins one workflow against the current working copy. `status` reports the current step and next legal operation.
+`doctor` reports local availability and dispatch mode without starting agents. `setup` creates global profiles in `~/.config/apnea/config.json`. `start` begins one workflow against the current working copy. `status` reports the current step and next legal operation.
 
 The shorter `/apnea-start` and `/apnea-status` aliases are also available. See the [Apnea CLI and operation reference](../apnea/README.md#cli-reference) for the shared command surface and exit behavior.
+
+Use `/apnea finish` to preview a completed run and `/apnea history` to find prior PR descriptions, phase commits and verify logs. The [completion procedure](../apnea/README.md#completed-runs) requires human confirmation.
 
 `/apnea abandon` previews ownership before any archival. Its confirmation, pane-close requests,
 stopped-work attestation, and corrupt-state acknowledgment use the same flags and behavior as the CLI.
@@ -55,7 +58,7 @@ Apnea executes repository-controlled text through configured agent CLIs and can 
 
 ## Versioning
 
-The required core range comes from the adapter manifest and appears in the validated compatibility metadata. Compatible core patch releases flow through that range. Future incompatible host interface changes require coordinated minor releases of both packages.
+For this source revision, install the adapter and core from the same checkout. Published Apnea 0.3.0 lacks `doctor`, `history`, `finish` and guided resume. Release the core and raise the adapter’s dependency floor before distributing the adapter. The required core range comes from the adapter manifest and appears in the validated compatibility metadata. Compatible core patch releases flow through that range. Future incompatible host interface changes require coordinated minor releases of both packages.
 
 ## Contributing
 

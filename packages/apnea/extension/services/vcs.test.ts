@@ -30,9 +30,11 @@ import {
   Vcs,
   VcsLive,
   EMPTY_JJ_DIFF_FINGERPRINT,
+  UNTRACKED_FINGERPRINT_MAX_BYTES,
   filterAppPaths,
   fingerprintUntrackedFiles,
   gitCompleteWithCommand,
+  jjCompleteWithCommand,
   gitPrepareWithCommand,
   runVerifyWithProcess,
   treeFingerprintWithCommand,
@@ -65,6 +67,8 @@ function withFake(initial: Record<string, string> = {}) {
 }
 
 const projectRoots: string[] = []
+const hasJj = spawnSync("jj", ["--version"]).status === 0
+const testJj = test.skipIf(!hasJj)
 
 afterEach(() => {
   for (const root of projectRoots.splice(0)) {
@@ -326,7 +330,7 @@ describe("Vcs repository safety", () => {
           case "raw":
             return vcs.treeFingerprint(root, "git").pipe(Effect.asVoid)
           case "bookmark":
-            return vcs.setBookmarkAtTerminus(root, "stalled")
+            return vcs.setBookmarkAtTerminus(root, "stalled", "a".repeat(40))
         }
       }).pipe(
         Effect.provide(
@@ -375,7 +379,7 @@ describe("Vcs repository safety", () => {
           case "raw":
             return vcs.treeFingerprint(root, "git").pipe(Effect.asVoid)
           case "bookmark":
-            return vcs.setBookmarkAtTerminus(root, "cancelled")
+            return vcs.setBookmarkAtTerminus(root, "cancelled", "a".repeat(40))
         }
       }).pipe(
         Effect.provide(
@@ -668,6 +672,38 @@ describe("Vcs repository safety", () => {
     },
   )
 
+  test("a late oversized file cannot launch a Git clean filter during review or preparation", async () => {
+    const root = makeProject()
+    command(root, "git", ["init", "-q"])
+    command(root, "git", [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.org",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "base",
+    ])
+    command(root, "git", [
+      "config",
+      "filter.check.clean",
+      "echo started > filter-ran && exit 1",
+    ])
+    command(root, "git", ["config", "filter.check.required", "true"])
+    writeFileSync(path.join(root, ".gitattributes"), "large.bin filter=check\n")
+    const fd = openSync(path.join(root, "large.bin"), "w")
+    try {
+      writeSync(fd, Buffer.from("x"), 0, 1, UNTRACKED_FINGERPRINT_MAX_BYTES)
+    } finally {
+      closeSync(fd)
+    }
+    await expect(
+      realVcs(Effect.flatMap(Vcs, (v) => v.reviewFingerprint(root, "git"))),
+    ).rejects.toThrow("byte limit")
+    await expect(gitPrepare(root)).rejects.toThrow("byte limit")
+    expect(existsSync(path.join(root, "filter-ran"))).toBe(false)
+  })
   test("bounds aggregate untracked bytes", async () => {
     const root = makeProject()
     writeFileSync(path.join(root, "too-large.txt"), "12345")
@@ -764,78 +800,84 @@ describe("Vcs repository safety", () => {
     ).rejects.toThrow(".apnea")
   })
 
-  test("jj leaves fresh unignored .apnea changes in the new working copy", async () => {
-    const available = spawnSync("jj", ["--version"], { encoding: "utf8" })
-    if (available.status !== 0) return
-    const root = makeProject()
-    command(root, "jj", ["git", "init", "--colocate"])
-    mkdirSync(path.join(root, ".apnea"))
-    writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
-    writeFileSync(path.join(root, "tracked.txt"), "change\n")
+  testJj(
+    "jj leaves fresh unignored .apnea changes in the new working copy",
+    async () => {
+      const root = makeProject()
+      command(root, "jj", ["git", "init", "--colocate"])
+      mkdirSync(path.join(root, ".apnea"))
+      writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
+      writeFileSync(path.join(root, "tracked.txt"), "change\n")
 
-    const first = await realVcs(
-      Effect.gen(function* () {
-        return yield* (yield* Vcs).treeFingerprint(root, "jj")
-      }),
-    )
-    writeFileSync(path.join(root, "tracked.txt"), "different content\n")
-    const second = await realVcs(
-      Effect.gen(function* () {
-        return yield* (yield* Vcs).treeFingerprint(root, "jj")
-      }),
-    )
-    expect(second).not.toBe(first)
-    writeFileSync(path.join(root, ".apnea", "state.json"), "changed runtime\n")
-    expect(
-      await realVcs(
+      const first = await realVcs(
         Effect.gen(function* () {
           return yield* (yield* Vcs).treeFingerprint(root, "jj")
         }),
-      ),
-    ).toBe(second)
+      )
+      writeFileSync(path.join(root, "tracked.txt"), "different content\n")
+      const second = await realVcs(
+        Effect.gen(function* () {
+          return yield* (yield* Vcs).treeFingerprint(root, "jj")
+        }),
+      )
+      expect(second).not.toBe(first)
+      writeFileSync(
+        path.join(root, ".apnea", "state.json"),
+        "changed runtime\n",
+      )
+      expect(
+        await realVcs(
+          Effect.gen(function* () {
+            return yield* (yield* Vcs).treeFingerprint(root, "jj")
+          }),
+        ),
+      ).toBe(second)
 
-    const preparedJj = await realVcs(
-      Effect.gen(function* () {
-        return yield* (yield* Vcs).prepareCommit(
-          root,
-          "jj",
-          "safe source commit",
-        )
-      }),
-    )
-    await realVcs(
-      Effect.gen(function* () {
-        yield* (yield* Vcs).completeCommit(root, "jj", jjPendingOf(preparedJj))
-      }),
-    )
-    expect(
-      command(root, "jj", [
-        "log",
-        "-r",
-        "@-",
-        "--no-graph",
-        "-T",
-        "description",
-      ]).trim(),
-    ).toContain("safe source commit")
-    expect(
-      command(root, "jj", [
-        "log",
-        "-r",
-        "@-",
-        "--no-graph",
-        "-T",
-        "description",
-      ]),
-    ).toContain(`Apnea-Transaction: ${preparedJj.id}`)
-    expect(command(root, "jj", ["diff", "--name-only"])).toContain(
-      ".apnea/state.json",
-    )
-  })
+      const preparedJj = await realVcs(
+        Effect.gen(function* () {
+          return yield* (yield* Vcs).prepareCommit(
+            root,
+            "jj",
+            "safe source commit",
+          )
+        }),
+      )
+      await realVcs(
+        Effect.gen(function* () {
+          yield* (yield* Vcs).completeCommit(
+            root,
+            "jj",
+            jjPendingOf(preparedJj),
+          )
+        }),
+      )
+      expect(
+        command(root, "jj", [
+          "log",
+          "-r",
+          "@-",
+          "--no-graph",
+          "-T",
+          "description",
+        ]).trim(),
+      ).toContain("safe source commit")
+      expect(
+        command(root, "jj", [
+          "log",
+          "-r",
+          "@-",
+          "--no-graph",
+          "-T",
+          "description",
+        ]),
+      ).toContain(`Apnea-Transaction: ${preparedJj.id}`)
+      expect(command(root, "jj", ["diff", "--name-only"])).toContain(
+        ".apnea/state.json",
+      )
+    },
+  )
 
-  test("jj rejects a clean tracked .apnea and case aliases", async () => {
-    const available = spawnSync("jj", ["--version"], { encoding: "utf8" })
-    if (available.status !== 0) return
+  testJj("jj rejects a clean tracked .apnea and case aliases", async () => {
     const root = makeProject()
     command(root, "jj", ["git", "init", "--colocate"])
     mkdirSync(path.join(root, ".apnea"))
@@ -861,42 +903,240 @@ describe("Vcs repository safety", () => {
     ).rejects.toThrow("case-insensitive")
   })
 
-  test("jj commits only the case-insensitive complement of .apnea", async () => {
-    const available = spawnSync("jj", ["--version"], { encoding: "utf8" })
-    if (available.status !== 0) return
+  testJj(
+    "jj commits only the case-insensitive complement of .apnea",
+    async () => {
+      const root = makeProject()
+      command(root, "jj", ["git", "init", "--colocate"])
+      writeFileSync(path.join(root, ".gitignore"), ".apnea/\n")
+      writeFileSync(path.join(root, "tracked.txt"), "base\n")
+      command(root, "jj", ["commit", "-m", "base"])
+      mkdirSync(path.join(root, ".apnea"))
+      writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
+      writeFileSync(path.join(root, "tracked.txt"), "changed\n")
+
+      const preparedJj2 = await realVcs(
+        Effect.gen(function* () {
+          return yield* (yield* Vcs).prepareCommit(root, "jj", "safe jj commit")
+        }),
+      )
+      await realVcs(
+        Effect.gen(function* () {
+          yield* (yield* Vcs).completeCommit(
+            root,
+            "jj",
+            jjPendingOf(preparedJj2),
+          )
+        }),
+      )
+
+      const committed = command(root, "jj", ["diff", "-r", "@-", "--name-only"])
+      expect(committed).toContain("tracked.txt")
+      expect(committed.toLowerCase()).not.toContain(".apnea")
+      expect(
+        readFileSync(path.join(root, ".apnea", "state.json"), "utf8"),
+      ).toBe("runtime\n")
+    },
+  )
+
+  testJj(
+    "an edit snapshotted by jj new cannot become part of an approved commit",
+    async () => {
+      const root = makeProject()
+      command(root, "jj", ["git", "init", "--colocate"])
+      const file = path.join(root, "work.txt")
+      writeFileSync(file, "reviewed\n")
+      const pending = jjPendingOf(
+        await realVcs(
+          Effect.flatMap(Vcs, (v) => v.prepareCommit(root, "jj", "phase")),
+        ),
+      )
+      const parent = () =>
+        command(root, "jj", [
+          "log",
+          "-r",
+          "@-",
+          "--no-graph",
+          "-T",
+          "commit_id",
+        ])
+      const before = parent()
+      let injected = false
+      const run = syncCommandRunner((bin, args, cwd, env) => {
+        if (args[0] === "new") {
+          writeFileSync(file, "late edit\n")
+          injected = true
+        }
+        return commandResult(cwd, bin, args, env)
+      })
+      await expect(
+        Effect.runPromise(jjCompleteWithCommand(root, pending, run)),
+      ).rejects.toThrow()
+      expect(injected).toBe(true)
+      expect(parent()).toBe(before)
+      expect(readFileSync(file, "utf8")).toBe("late edit\n")
+    },
+  )
+
+  function divergentWorkspace() {
     const root = makeProject()
     command(root, "jj", ["git", "init", "--colocate"])
-    writeFileSync(path.join(root, ".gitignore"), ".apnea/\n")
-    writeFileSync(path.join(root, "tracked.txt"), "base\n")
+    const product = path.join(root, "product.txt")
+    writeFileSync(product, "base\n")
     command(root, "jj", ["commit", "-m", "base"])
+    writeFileSync(product, "unrelated sibling\n")
+    command(root, "jj", ["describe", "-m", "unrelated sibling"])
+    const id = (rev: string) =>
+      command(root, "jj", [
+        "log",
+        "-r",
+        rev,
+        "--no-graph",
+        "-T",
+        "commit_id",
+      ]).trim()
+    const sibling = id("@")
+    writeFileSync(product, "candidate\n")
+    command(root, "jj", ["bookmark", "create", "candidate", "-r", "@"])
+    // Keep both versions visible; the same change id now names two commits.
+    command(root, "jj", ["new", sibling])
+    command(root, "jj", ["bookmark", "create", "sibling", "-r", "@-"])
+    command(root, "jj", ["edit", "candidate"])
+    const lineage = command(root, "jj", [
+      "log",
+      "-r",
+      "@",
+      "--no-graph",
+      "-T",
+      "change_id",
+    ]).trim()
+    expect(commandResult(root, "jj", ["diff", "-r", lineage]).ok).toBe(false)
     mkdirSync(path.join(root, ".apnea"))
-    writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
-    writeFileSync(path.join(root, "tracked.txt"), "changed\n")
+    const statePath = path.join(root, ".apnea/state.json")
+    writeFileSync(statePath, "before preparation\n")
+    return { root, product, statePath, lineage, id, sibling }
+  }
 
-    const preparedJj2 = await realVcs(
-      Effect.gen(function* () {
-        return yield* (yield* Vcs).prepareCommit(root, "jj", "safe jj commit")
-      }),
+  for (const crashAfterNew of [false, true]) {
+    testJj(
+      `divergent jj recovery from ${crashAfterNew ? "@-" : "@"} evicts metadata from the verified revision and bookmarks the resulting hash`,
+      async () => {
+        const { root, product, statePath, lineage, id, sibling } =
+          divergentWorkspace()
+        const prepared = await realVcs(
+          Effect.flatMap(Vcs, (v) => v.prepareCommit(root, "jj", "phase")),
+        )
+        const pending = jjPendingOf(prepared)
+        expect(pending.change_id).toBe(lineage)
+        const described = id("@")
+        // This is the original pending record format: it carries no mutable
+        // revision hash. Saving it snapshots a different commit on the next jj call.
+        writeFileSync(statePath, JSON.stringify(pending))
+        const recorded = id("@")
+        expect(recorded).not.toBe(described)
+        command(root, "jj", ["edit", "sibling"])
+        await expect(
+          realVcs(
+            Effect.flatMap(Vcs, (v) => v.completeCommit(root, "jj", pending)),
+          ),
+        ).rejects.toThrow("transaction's marker")
+        command(root, "jj", ["edit", "candidate"])
+        if (crashAfterNew) command(root, "jj", ["new", recorded])
+        const finish = () =>
+          realVcs(
+            Effect.flatMap(Vcs, (v) => v.completeCommit(root, "jj", pending)),
+          )
+        const committed = await finish()
+        expect(committed).toBe(id("@-"))
+        expect(committed).not.toBe(recorded)
+        expect(await finish()).toBe(committed)
+        expect(id("sibling")).toBe(sibling)
+        expect(
+          command(root, "jj", ["file", "show", "-r", "sibling", "product.txt"]),
+        ).toBe("unrelated sibling\n")
+        expect(
+          command(root, "jj", [
+            "file",
+            "list",
+            "-r",
+            committed,
+            "--",
+            ".apnea",
+          ]),
+        ).toBe("")
+        expect(readFileSync(statePath, "utf8")).toBe(JSON.stringify(pending))
+        expect(readFileSync(product, "utf8")).toBe("candidate\n")
+        // Another pending state write can rewrite the child, not the checked terminus.
+        writeFileSync(statePath, "runner persisted new evidence\n")
+        await realVcs(
+          Effect.flatMap(Vcs, (v) =>
+            v.setBookmarkAtTerminus(root, "verified", committed),
+          ),
+        )
+        expect(id("apnea/verified")).toBe(committed)
+        command(root, "jj", ["new", "sibling"])
+        await expect(
+          realVcs(
+            Effect.flatMap(Vcs, (v) =>
+              v.setBookmarkAtTerminus(root, "wrong", committed),
+            ),
+          ),
+        ).rejects.toThrow()
+        expect(command(root, "jj", ["bookmark", "list", "apnea/wrong"])).toBe(
+          "",
+        )
+      },
+      30_000,
     )
-    await realVcs(
-      Effect.gen(function* () {
-        yield* (yield* Vcs).completeCommit(root, "jj", jjPendingOf(preparedJj2))
-      }),
-    )
+  }
 
-    const committed = command(root, "jj", ["diff", "-r", "@-", "--name-only"])
-    expect(committed).toContain("tracked.txt")
-    expect(committed.toLowerCase()).not.toContain(".apnea")
-    expect(readFileSync(path.join(root, ".apnea", "state.json"), "utf8")).toBe(
-      "runtime\n",
-    )
-  })
+  testJj(
+    "divergent parents cannot choose a prepared terminus by lineage alone",
+    async () => {
+      const { root, id, sibling } = divergentWorkspace()
+      const prepared = await realVcs(
+        Effect.flatMap(Vcs, (v) => v.prepareCommit(root, "jj", "phase")),
+      )
+      command(root, "jj", ["new", "candidate", "sibling"])
+      const head = id("@")
+      await expect(
+        realVcs(
+          Effect.flatMap(Vcs, (v) =>
+            v.completeCommit(root, "jj", jjPendingOf(prepared)),
+          ),
+        ),
+      ).rejects.toThrow("single parent")
+      expect(id("@")).toBe(head)
+      expect(id("sibling")).toBe(sibling)
+    },
+  )
+
+  testJj(
+    "recovery refuses when a rewritten working copy and its parent share the pending lineage",
+    async () => {
+      const { root, id, sibling } = divergentWorkspace()
+      const prepared = await realVcs(
+        Effect.flatMap(Vcs, (v) => v.prepareCommit(root, "jj", "phase")),
+      )
+      command(root, "jj", ["rebase", "-r", "@", "-d", "sibling"])
+      const head = id("@")
+      await expect(
+        realVcs(
+          Effect.flatMap(Vcs, (v) =>
+            v.completeCommit(root, "jj", jjPendingOf(prepared)),
+          ),
+        ),
+      ).rejects.toThrow("transaction position is ambiguous")
+      expect(id("@")).toBe(head)
+      expect(id("@-")).toBe(sibling)
+    },
+  )
 
   test("setBookmarkAtTerminus surfaces a typed command failure", async () => {
     const root = makeProject()
     const exit = await Effect.runPromiseExit(
       Effect.gen(function* () {
-        yield* (yield* Vcs).setBookmarkAtTerminus(root, "demo")
+        yield* (yield* Vcs).setBookmarkAtTerminus(root, "demo", "a".repeat(40))
       }).pipe(
         Effect.provide(
           Layer.provide(VcsLive, Layer.merge(FileSystemLive, ProcessLive)),
@@ -982,7 +1222,16 @@ describe("Vcs repository safety", () => {
       return commandResult(cwd, bin, args, env)
     }
     const preparedInjected = await Effect.runPromise(
-      gitPrepareWithCommand(root, "must not move", syncCommandRunner(injected)),
+      gitPrepareWithCommand(
+        root,
+        "must not move",
+        syncCommandRunner(injected),
+        (bin, args, cwd, env) =>
+          Effect.sync(() => {
+            const result = injected(bin, args, cwd, env)
+            return { ...result, stdout: Buffer.from(result.stdout) }
+          }),
+      ),
     )
     await expect(
       Effect.runPromise(
@@ -1043,89 +1292,91 @@ describe("Vcs repository safety", () => {
     ).rejects.toThrow(/detached HEAD/)
   })
 
-  test("jj prepare refuses a working copy whose only diffs are .apnea", async () => {
-    const available = spawnSync("jj", ["--version"], { encoding: "utf8" })
-    if (available.status !== 0) return
-    const root = makeProject()
-    command(root, "jj", ["git", "init", "--colocate"])
-    writeFileSync(path.join(root, "tracked.txt"), "base\n")
-    command(root, "jj", ["commit", "-m", "base"])
-    mkdirSync(path.join(root, ".apnea"))
-    writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
+  testJj(
+    "jj prepare refuses a working copy whose only diffs are .apnea",
+    async () => {
+      const root = makeProject()
+      command(root, "jj", ["git", "init", "--colocate"])
+      writeFileSync(path.join(root, "tracked.txt"), "base\n")
+      command(root, "jj", ["commit", "-m", "base"])
+      mkdirSync(path.join(root, ".apnea"))
+      writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
 
-    const error = await Effect.runPromise(
-      Effect.flip(
-        realVcsEffect(
-          Effect.flatMap(Vcs, (vcs) =>
-            vcs.prepareCommit(root, "jj", "empty content"),
+      const error = await Effect.runPromise(
+        Effect.flip(
+          realVcsEffect(
+            Effect.flatMap(Vcs, (vcs) =>
+              vcs.prepareCommit(root, "jj", "empty content"),
+            ),
           ),
         ),
-      ),
-    )
-    expect(error).toBeInstanceOf(VcsError)
-    expect(error.message).toContain("no non-.apnea changes")
-  })
+      )
+      expect(error).toBeInstanceOf(VcsError)
+      expect(error.message).toContain("no non-.apnea changes")
+    },
+  )
 
-  test("jj completion refuses an empty-content terminus before it can be abandoned", async () => {
-    const available = spawnSync("jj", ["--version"], { encoding: "utf8" })
-    if (available.status !== 0) return
-    const root = makeProject()
-    command(root, "jj", ["git", "init", "--colocate"])
-    writeFileSync(path.join(root, "tracked.txt"), "base\n")
-    command(root, "jj", ["commit", "-m", "base"])
-    mkdirSync(path.join(root, ".apnea"))
-    writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
+  testJj(
+    "jj completion refuses an empty-content terminus before it can be abandoned",
+    async () => {
+      const root = makeProject()
+      command(root, "jj", ["git", "init", "--colocate"])
+      writeFileSync(path.join(root, "tracked.txt"), "base\n")
+      command(root, "jj", ["commit", "-m", "base"])
+      mkdirSync(path.join(root, ".apnea"))
+      writeFileSync(path.join(root, ".apnea", "state.json"), "runtime\n")
 
-    // Hand-craft the state prepare now refuses to produce: a described
-    // change with an empty non-.apnea fingerprint, as an older version
-    // could have persisted.
-    const changeId = command(root, "jj", [
-      "log",
-      "-r",
-      "@",
-      "--no-graph",
-      "-T",
-      "change_id",
-    ]).trim()
-    const id = "3d6f4b2c-15e9-6e33-1c4b-7a8f0c9d1e23"
-    command(root, "jj", [
-      "describe",
-      "-m",
-      `orphaned transaction\n\nApnea-Transaction: ${id}`,
-    ])
-
-    const error = await Effect.runPromise(
-      Effect.flip(
-        realVcsEffect(
-          Effect.flatMap(Vcs, (vcs) =>
-            vcs.completeCommit(root, "jj", {
-              backend: "jj",
-              id,
-              phase_index: 1,
-              message: `orphaned transaction\n\nApnea-Transaction: ${id}`,
-              no_remaining_phases: false,
-              verify_log: ".apnea/verify.log",
-              change_id: changeId,
-              content_fingerprint: EMPTY_JJ_DIFF_FINGERPRINT,
-            }),
-          ),
-        ),
-      ),
-    )
-    expect(error).toBeInstanceOf(VcsError)
-    expect(error.message).toContain("wedge the transaction")
-    // The target is still @ — nothing advanced.
-    expect(changeId).toBe(
-      command(root, "jj", [
+      // Hand-craft the state prepare now refuses to produce: a described
+      // change with an empty non-.apnea fingerprint, as an older version
+      // could have persisted.
+      const changeId = command(root, "jj", [
         "log",
         "-r",
         "@",
         "--no-graph",
         "-T",
         "change_id",
-      ]).trim(),
-    )
-  })
+      ]).trim()
+      const id = "3d6f4b2c-15e9-6e33-1c4b-7a8f0c9d1e23"
+      command(root, "jj", [
+        "describe",
+        "-m",
+        `orphaned transaction\n\nApnea-Transaction: ${id}`,
+      ])
+
+      const error = await Effect.runPromise(
+        Effect.flip(
+          realVcsEffect(
+            Effect.flatMap(Vcs, (vcs) =>
+              vcs.completeCommit(root, "jj", {
+                backend: "jj",
+                id,
+                phase_index: 1,
+                message: `orphaned transaction\n\nApnea-Transaction: ${id}`,
+                no_remaining_phases: false,
+                verify_log: ".apnea/verify.log",
+                change_id: changeId,
+                content_fingerprint: EMPTY_JJ_DIFF_FINGERPRINT,
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(error).toBeInstanceOf(VcsError)
+      expect(error.message).toContain("wedge the transaction")
+      // The target is still @ — nothing advanced.
+      expect(changeId).toBe(
+        command(root, "jj", [
+          "log",
+          "-r",
+          "@",
+          "--no-graph",
+          "-T",
+          "change_id",
+        ]).trim(),
+      )
+    },
+  )
 
   test("git completion is idempotent: a crash after the commit is recognized, not doubled", async () => {
     const root = makeProject()
@@ -1207,11 +1458,9 @@ describe("Vcs repository safety", () => {
     ).rejects.toThrow("unexpected parent")
   })
 
-  test.skipIf(process.platform === "win32")(
+  test.skipIf(!hasJj || process.platform === "win32")(
     "jj recovery: crash after describe advances once; drift refuses",
     async () => {
-      const available = spawnSync("jj", ["--version"], { encoding: "utf8" })
-      if (available.status !== 0) return
       const root = makeProject()
       command(root, "jj", ["git", "init", "--colocate"])
       writeFileSync(path.join(root, "tracked.txt"), "base\n")
@@ -1256,7 +1505,16 @@ describe("Vcs repository safety", () => {
           return yield* (yield* Vcs).completeCommit(root, "jj", pending)
         }),
       )
-      expect(first).toBe(pending.change_id)
+      expect(first).toBe(
+        command(root, "jj", [
+          "log",
+          "--no-graph",
+          "-r",
+          "@-",
+          "-T",
+          "commit_id",
+        ]).trim(),
+      )
 
       // Crash window 2: everything done, only recognition remains.
       const second = await realVcs(

@@ -1,10 +1,17 @@
+import {
+  extractVerifyBlocks,
+  formatVerifyBlock,
+  verifySectionHelp,
+} from "../domain/verify-commands.ts"
+import { createHash, randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { Cause, Clock, Effect, Exit, Result } from "effect"
 import { inferKind } from "../domain/artifact-kind.ts"
-import { parseFrontMatter } from "../domain/frontmatter.ts"
+import { artifactFingerprint, parseFrontMatter } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly } from "../domain/herdr.ts"
 import {
   abs,
+  approvedPlanPath,
   packageRoot,
   phaseDir,
   planPath,
@@ -14,7 +21,13 @@ import {
   tasksDir,
 } from "../domain/paths.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
-import { getRound, roundKey, setRound } from "../domain/rounds.ts"
+import {
+  exceedsRoundCap,
+  reviewDecision,
+  getRound,
+  roundKey,
+  setRound,
+} from "../domain/rounds.ts"
 import {
   allowedKinds,
   expectedRole,
@@ -84,6 +97,8 @@ Write **exactly**:
 
 Front-matter must include \`status: done\`. Review artifacts also need \`verdict: APPROVED | CHANGES_REQUIRED\` and optional \`nits\`. A code-review \`CHANGES_REQUIRED\` may use \`rework: code | phase_package\`; absent means code.
 
+Write a nonempty body. Write the complete artifact to a temporary file in the same directory, then rename it to the required path. Do not add comments to field values.
+
 ## Details
 
 ${opts.extra}
@@ -94,6 +109,10 @@ ${opts.extra}
 - Do not edit \`.apnea/state.json\`.
 - Do not commit / push.
 `
+}
+
+function freshReviewPath(roundDir: string) {
+  return path.join(roundDir, "review-" + randomUUID(), "code-review.md")
 }
 
 function codeReviewRoundKey(phaseIndex: number): string {
@@ -153,6 +172,13 @@ export const dispatchWorkflow = (
       return yield* allowed.failure
     }
 
+    const decision = reviewDecision(state)
+    if (decision)
+      return yield* new GateRefused({
+        gate: "scope_decision",
+        message: decision,
+        details: { review: state.current_code_review },
+      })
     if (state.pending_artifact != null && !redeliver) {
       return yield* new GateRefused({
         gate: "dispatch_pending",
@@ -211,8 +237,13 @@ export const dispatchWorkflow = (
           inferred.success,
           frontmatter,
           pendingArtifact,
+          state.verify_format,
         )
-        if (Result.isSuccess(completion) && completion.success !== null) {
+        if (
+          state.invalidated_review !== params.kind &&
+          Result.isSuccess(completion) &&
+          completion.success !== null
+        ) {
           return yield* new GateRefused({
             gate: "redelivery",
             message:
@@ -416,7 +447,7 @@ export const dispatchWorkflow = (
         params.kind === "phase_package" ||
         params.kind === "plan_review" ||
         params.kind === "code_review") &&
-      getRound(state, capKey) > cfg.review_round_cap
+      exceedsRoundCap(state, capKey, cfg.review_round_cap)
     ) {
       return yield* new GateRefused({
         gate: "round_cap",
@@ -425,77 +456,123 @@ export const dispatchWorkflow = (
       })
     }
 
-    // Resolve artifact path
+    const roundDir = phaseDir(state.phase_index, round, root, state.run_id)
+    const draftPlan = rel(planPath(root, state.run_id), root)
+    let plan = draftPlan
+    if (
+      params.kind !== "plan" &&
+      params.kind !== "plan_review" &&
+      state.plan_review_input
+    ) {
+      const approved = approvedPlanPath(root, state.run_id)
+      if (
+        !(yield* fs.projectPathExists(root, approved)) ||
+        artifactFingerprint(
+          draftPlan,
+          yield* fs.readProjectFile(root, approved),
+        ) !== state.plan_review_input.digest
+      )
+        return yield* new GateRefused({
+          gate: "approved_plan",
+          message:
+            "Restore the approved plan snapshot before dispatching. Start a new run to change scope.",
+          details: { artifact: rel(approved, root) },
+        })
+      plan = rel(approved, root)
+    }
+    const pkg =
+      state.current_phase_package ??
+      rel(
+        path.join(
+          phaseDir(state.phase_index, 1, root, state.run_id),
+          "phase-package.md",
+        ),
+        root,
+      )
+    const rejection = state.current_code_review
     let artifactAbs: string
-    let extra = params.task_markdown?.trim() || ""
-
+    let extra: string
     switch (params.kind) {
       case "plan":
         artifactAbs = planPath(root, state.run_id)
-        if (!extra) {
-          extra = `Produce full plan for goal. Vertical phases with acceptance + verify commands.`
-          if (round > 1)
-            extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id), root)}\`.`
-        }
+        extra =
+          "Produce a full plan for the goal. Set phase_count in the plan header. Include vertical phases with acceptance criteria and verify commands."
+        if (round > 1)
+          extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id, state.plan_review_input?.attempt), root)}\`.`
         break
       case "plan_review":
-        artifactAbs = planReviewPath(round, root, state.run_id)
-        extra =
-          extra ||
-          `Review plan at \`${rel(planPath(root, state.run_id), root)}\`.\nWrite verdict front-matter.`
+        artifactAbs = planReviewPath(
+          round,
+          root,
+          state.run_id,
+          redeliver ? state.plan_review_input?.attempt : undefined,
+        )
+        extra = `Review plan at \`${plan}\`.\nWrite verdict front-matter.`
         break
-      case "phase_package": {
-        const d = phaseDir(state.phase_index, round, root, state.run_id)
-        artifactAbs = path.join(d, "phase-package.md")
-        extra =
-          extra ||
-          (isRework || (redeliver && state.current_code_review !== null)
-            ? `Revise the phase ${state.phase_index} package after code review \`${state.current_code_review}\`. Preserve approved-plan scope and address package findings.`
-            : `Emit phase package for phase ${state.phase_index} only from approved plan \`${rel(planPath(root, state.run_id), root)}\`.`)
+      case "phase_package":
+        artifactAbs = path.join(roundDir, "phase-package.md")
+        extra = `Emit phase package for phase ${state.phase_index} only from approved plan \`${plan}\`.`
+        if (isRework || (redeliver && rejection))
+          extra += `\nRevise the phase ${state.phase_index} package \`${pkg}\` after code review \`${rejection}\`. Preserve approved-plan scope and address package findings.`
         break
-      }
-      case "code": {
-        const d = phaseDir(state.phase_index, round, root, state.run_id)
-        artifactAbs = path.join(d, "coder-result.md")
-        const pkg =
-          state.current_phase_package ??
-          rel(
-            path.join(
-              phaseDir(state.phase_index, 1, root, state.run_id),
-              "phase-package.md",
-            ),
-            root,
-          )
-        extra =
-          extra ||
-          `Implement phase package \`${pkg}\` only.\nOn rework, read latest code-review and fix.`
+      case "code":
+        artifactAbs = path.join(roundDir, "coder-result.md")
+        extra = `Implement phase package \`${pkg}\` only.`
+        if (rejection) extra += `\nAddress the review at \`${rejection}\`.`
         break
-      }
       case "code_review": {
-        const d = phaseDir(state.phase_index, round, root, state.run_id)
-        artifactAbs = path.join(d, "code-review.md")
-        const pkg =
-          state.current_phase_package ??
-          rel(
-            path.join(
-              phaseDir(state.phase_index, 1, root, state.run_id),
-              "phase-package.md",
-            ),
-            root,
-          )
-        const coder = rel(path.join(d, "coder-result.md"), root)
-        extra =
-          extra ||
-          `1) Compare phase package \`${pkg}\` to plan.\n2) Review code vs package.\n3) Check coder result \`${coder}\`.`
+        // A delayed answer from an invalidated review must never approve new work.
+        // A redelivery still belongs to its original round and attempt.
+        const prior =
+          redeliver && pendingArtifact
+            ? path.posix.basename(path.posix.dirname(pendingArtifact))
+            : ""
+        const attempt =
+          /^review-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(prior)
+            ? prior
+            : ""
+        artifactAbs = redeliver
+          ? path.join(roundDir, attempt, "code-review.md")
+          : freshReviewPath(roundDir)
+        const coder = rel(path.join(roundDir, "coder-result.md"), root)
+        extra = `1) Compare phase package \`${pkg}\` to plan \`${plan}\`.\n2) Review code vs package.\n3) Check coder result \`${coder}\`.`
         break
       }
       case "pr_description":
         artifactAbs = prDescriptionPath(root, state.run_id)
-        extra = extra || "Write PR description summarizing all phases."
+        extra = `Write a PR description summarizing all phases of \`${plan}\`.`
         break
     }
+    const instructions = params.task_markdown?.trim()
+    if (instructions) extra += "\n\n" + instructions
 
-    const artifactRel = rel(artifactAbs, root)
+    let packageDigest: string | undefined
+    if (state.verify_format === "section") {
+      if (params.kind === "phase_package") extra += "\n" + verifySectionHelp
+      if (params.kind === "code" || params.kind === "code_review") {
+        if (!state.current_phase_package)
+          return yield* new GateRefused({
+            gate: "phase_package",
+            message: "No phase package has been accepted.",
+          })
+        const text = yield* fs.readProjectFile(root, abs(pkg, root))
+        packageDigest = artifactFingerprint(pkg, text)
+        const blocks = extractVerifyBlocks(
+          parseFrontMatter(text)?.body ?? "",
+          state.verify_format,
+        )
+        if (!blocks.length)
+          return yield* new ArtifactInvalid({
+            artifact: pkg,
+            message: verifySectionHelp,
+          })
+        extra +=
+          "\n\n## Checks selected for commit\n\n" +
+          blocks.map(formatVerifyBlock).join("\n\n")
+      }
+    }
+
+    let artifactRel = rel(artifactAbs, root)
     if (redeliver && artifactRel !== pendingArtifact) {
       return yield* new GateRefused({
         gate: "redelivery",
@@ -551,11 +628,14 @@ export const dispatchWorkflow = (
     // Resolve the interactive command before mutating artifacts. Apnea never
     // falls back to a profile's oneshot command, even outside Herdr.
     const roleCmd = yield* config.resolveRoleCmd(cfg, role, "interactive")
-    const profileFingerprint = JSON.stringify([
+    const profileIdentity = JSON.stringify([
       cfg.roles[role]?.profile ?? null,
       roleCmd,
     ])
+    const profileFingerprint =
+      "sha256:" + createHash("sha256").update(profileIdentity).digest("hex")
 
+    // Apply the untracked-file limit before creating an isolated Git index.
     if (role === "reviewer") {
       state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
         root,
@@ -563,6 +643,83 @@ export const dispatchWorkflow = (
       )
     }
 
+    if (params.kind === "plan_review") {
+      const file = abs(plan, root)
+      if (yield* fs.projectPathExists(root, file)) {
+        const text = yield* fs.readProjectFile(root, file)
+        const accepted = validateArtifactCompletion(
+          "plan",
+          parseFrontMatter(text),
+          plan,
+        )
+        if (Result.isFailure(accepted)) return yield* accepted.failure
+        if (!accepted.success)
+          return yield* new ArtifactInvalid({
+            artifact: plan,
+            message: "Complete the plan before requesting review.",
+          })
+        const digest = artifactFingerprint(plan, text)
+        const previous = state.plan_review_input
+        const fresh =
+          redeliver &&
+          (state.invalidated_review === "plan_review" ||
+            previous?.digest !== digest ||
+            stateBeforeDispatch.reviewer_tree_fingerprint !==
+              state.reviewer_tree_fingerprint)
+        const attempt = fresh
+          ? randomUUID()
+          : redeliver
+            ? previous?.attempt
+            : undefined
+        if (fresh) {
+          artifactAbs = planReviewPath(round, root, state.run_id, attempt)
+          artifactRel = rel(artifactAbs, root)
+        }
+        state.plan_review_input = { digest, ...(attempt ? { attempt } : {}) }
+        state.phase_count_hint =
+          accepted.success.frontmatter.phase_count ?? null
+      } else {
+        return yield* new ArtifactInvalid({
+          artifact: plan,
+          message: "Restore the plan before requesting review.",
+        })
+      }
+    }
+
+    if (params.kind === "code_review") {
+      if (
+        !packageDigest &&
+        (yield* fs.projectPathExists(root, abs(pkg, root)))
+      ) {
+        packageDigest = artifactFingerprint(
+          pkg,
+          yield* fs.readProjectFile(root, abs(pkg, root)),
+        )
+        state.current_phase_package = pkg
+      }
+      if (!packageDigest)
+        return yield* new ArtifactInvalid({
+          artifact: pkg,
+          message: "Restore the phase package before requesting review.",
+        })
+      const change = yield* vcsSvc.reviewFingerprint(root, state.vcs)
+      const prior = state.review_inputs
+      if (
+        redeliver &&
+        (state.invalidated_review === "code_review" ||
+          !prior ||
+          stateBeforeDispatch.reviewer_tree_fingerprint !==
+            state.reviewer_tree_fingerprint ||
+          prior.change !== change ||
+          prior.phase_package !== packageDigest)
+      ) {
+        artifactAbs = freshReviewPath(roundDir)
+        artifactRel = rel(artifactAbs, root)
+      }
+      state.review_inputs = { phase_package: packageDigest, change }
+    }
+
+    delete state.invalidated_review
     // clear-before-dispatch
     yield* fs.mkdirProject(root, path.dirname(artifactAbs))
     let backupAbs: string | null = null
@@ -660,6 +817,7 @@ export const dispatchWorkflow = (
       state.pending_deadline_ms = deadlineAfter(launchedAt, roleTimeoutMs)
       if (isRework) state.required_rework = null
       resetRecoveryLadder(state)
+      state.last_error = null
     }
 
     // Persist ownership before crossing an external launch boundary. If this
@@ -713,7 +871,10 @@ export const dispatchWorkflow = (
     const cmd = roleCmd
     const remembered = state.role_panes[role] ?? null
     const prefer =
-      remembered?.profile_fingerprint === profileFingerprint ? remembered : null
+      remembered?.profile_fingerprint === profileFingerprint ||
+      remembered?.profile_fingerprint === profileIdentity
+        ? remembered
+        : null
     const recordPaneOwnership = (pane: RolePaneRef) => {
       state.acquired_panes ??= Object.values(state.role_panes).map((p) => ({
         pane_id: p.pane_id,
@@ -806,7 +967,7 @@ export const dispatchWorkflow = (
       pane_id: r.pane_id,
       label: r.label,
       reused: r.reused,
-      cmd,
+      executable: cmd[0],
       prompt,
       prompt_accepted: r.prompt_accepted,
       prompt_attempts: r.prompt_attempts,
@@ -823,7 +984,9 @@ export const dispatchWorkflow = (
     yield* store.save(state, root)
 
     return ok(
-      `dispatched ${params.kind} → ${role} artifact=${artifactRel}`,
+      r.prompt_accepted
+        ? `dispatched ${params.kind} → ${role} artifact=${artifactRel}`
+        : `submitted ${params.kind} → ${role}. Prompt acceptance unconfirmed. Wait for ${artifactRel}.`,
       {
         task: taskRef.task,
         artifact: artifactRel,

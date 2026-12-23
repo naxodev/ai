@@ -1,5 +1,7 @@
 export interface ToolOk {
   ok: true
+  /** When the message already summarizes all details, reserve data for structured consumers. */
+  compact?: true
   message: string
   data?: Record<string, unknown>
   legal_next?: string[]
@@ -37,11 +39,17 @@ export function err(
   }
 }
 
+export function resultDetails(r: ToolResult): string {
+  return r.data && !(r.ok && r.compact)
+    ? "\n" + JSON.stringify(r.data, null, 2)
+    : ""
+}
+
 export function formatResult(r: ToolResult): string {
   const legal = r.legal_next?.length
     ? `\nlegal_next: ${r.legal_next.join(", ")}`
     : ""
-  const extra = r.data ? `\n${JSON.stringify(r.data, null, 2)}` : ""
+  const extra = resultDetails(r)
   return r.ok
     ? `OK: ${r.message}${legal}${extra}`
     : `ERROR: ${r.error}${legal}${extra}`

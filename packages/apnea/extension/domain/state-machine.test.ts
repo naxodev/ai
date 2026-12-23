@@ -60,17 +60,83 @@ describe("state machine", () => {
 })
 
 describe("nextAfter", () => {
+  const idle = {
+    pending_commit: null,
+    pending_artifact: null,
+    pending_delivery: null,
+    pending_pane_id: null,
+    required_rework: null,
+    rounds: {},
+    phase_index: 1,
+    phase_count_hint: null,
+  }
+  test("the review cap returns a human instruction without authorizing a tool", () => {
+    expect(
+      nextAfter(
+        {
+          ...idle,
+          step: "planning",
+          rounds: { plan_review: 1 },
+          required_rework: "plan",
+        },
+        1,
+      ),
+    ).toEqual({ human_next: "apnea reset-rounds plan_review" })
+  })
   test("omits status and reset-rounds from suggested next steps", () => {
     // legal_next is a suggestion an agent will follow literally. Suggesting
     // the read-only snapshot or the human-only cap reset would stall the loop.
-    expect(nextAfter("planning")).toEqual(["dispatch_role", "workflow_wait"])
+    expect(nextAfter({ ...idle, step: "planning" })).toEqual({
+      next: "dispatch_role",
+      next_args: { kind: "plan" },
+    })
   })
 
-  test("committing suggests only the commit tool", () => {
-    expect(nextAfter("committing")).toEqual(["workflow_commit_phase"])
+  test("a plan without a count asks which commit to run instead of inventing another phase", () => {
+    const choice = nextAfter({ ...idle, step: "committing" })
+    expect(choice.next).toBeUndefined()
+    expect(choice.human_next).toContain("apnea commit --done")
+  })
+  test("recovery follows the saved final-phase decision even if the plan count differed", () => {
+    const pending_commit = {
+      id: "transaction",
+      backend: "git" as const,
+      phase_index: 1,
+      message: "done",
+      no_remaining_phases: true,
+      verify_log: ".apnea/verify.log",
+      branch: "refs/heads/apnea/demo",
+      parent_commit: "a".repeat(40),
+      tree_id: "b".repeat(40),
+    }
+    expect(
+      nextAfter({
+        ...idle,
+        step: "committing",
+        phase_count_hint: 3,
+        pending_commit,
+      }),
+    ).toEqual({
+      next: "workflow_commit_phase",
+      next_args: { no_remaining_phases: true },
+    })
   })
 
+  test("an unowned legacy review explains the human recovery path without suggesting a refused redelivery", () => {
+    for (const pending_delivery of [null, "interactive"] as const) {
+      const next = nextAfter({
+        ...idle,
+        step: "plan_review",
+        pending_artifact: ".apnea/artifacts/plan-review/round-1.md",
+        pending_delivery,
+        pending_pane_id: null,
+        invalidated_review: "plan_review",
+      })
+      expect(next.human_next).toContain("apnea abandon")
+      expect(next.human_next).not.toContain("--redeliver")
+    }
+  })
   test("done suggests nothing", () => {
-    expect(nextAfter("done")).toEqual([])
+    expect(nextAfter({ ...idle, step: "done" }).next).toBeUndefined()
   })
 })

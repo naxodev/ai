@@ -1,11 +1,17 @@
 import * as path from "node:path"
 import { Effect, Result } from "effect"
-import { asVerdict, parseFrontMatter } from "../domain/frontmatter.ts"
+import {
+  artifactFingerprint,
+  asVerdict,
+  parseFrontMatter,
+} from "../domain/frontmatter.ts"
 import { abs, phaseDir, rel } from "../domain/paths.ts"
-import { nextAfter, toolAllowed } from "../domain/state-machine.ts"
+import { guidedResult } from "./next.ts"
+import { toolAllowed } from "../domain/state-machine.ts"
 import {
   extractVerifyBlocks,
   formatVerifyCommand,
+  verifySectionHelp,
 } from "../domain/verify-commands.ts"
 import {
   ArtifactInvalid,
@@ -13,12 +19,13 @@ import {
   VerifyFailed,
   type AppError,
 } from "../errors.ts"
-import { ok, type ToolResult } from "../result.ts"
+import type { ToolResult } from "../result.ts"
 import { Config } from "../services/config.ts"
 import { FileSystem } from "../services/file-system.ts"
 import { RunStore, type RunStoreService } from "../services/run-store.ts"
 import {
   Vcs,
+  changeFingerprint,
   type VcsService,
   withTransactionTrailer,
   withoutTransactionTrailer,
@@ -74,6 +81,20 @@ export const commitWorkflow = (
       })
     }
 
+    const requireFreshReview = Effect.fn("Apnea.requireFreshReview")(function* (
+      reason: string,
+    ) {
+      state.step = "code_review"
+      state.current_code_review = null
+      delete state.review_inputs
+      state.last_error = reason
+      yield* store.save(state, root)
+      return yield* new GateRefused({
+        gate: "review_inputs",
+        message: `${reason} Run apnea dispatch code_review for a fresh review.`,
+      })
+    })
+    const approval = state.review_inputs
     const reviewRel = state.current_code_review
     if (!reviewRel) {
       return yield* new GateRefused({
@@ -85,6 +106,7 @@ export const commitWorkflow = (
     const reviewAbs = abs(reviewRel, root)
     const reviewPresent = yield* fs.projectPathExists(root, reviewAbs)
     let fm: ReturnType<typeof parseFrontMatter> = null
+    let reviewDigest: string | undefined
     if (reviewPresent) {
       const reviewText = yield* fs.readProjectFile(root, reviewAbs).pipe(
         Effect.mapError(
@@ -96,7 +118,16 @@ export const commitWorkflow = (
         ),
       )
       fm = parseFrontMatter(reviewText)
+      reviewDigest = artifactFingerprint(reviewRel, reviewText)
     }
+    if (approval && approval.verdict !== reviewDigest)
+      return yield* requireFreshReview(
+        "The review artifact changed or disappeared.",
+      )
+    if (fm?.duplicateField)
+      return yield* requireFreshReview(
+        `The review repeats the ${fm.duplicateField} field.`,
+      )
     const verdict = asVerdict(fm?.verdict)
     if (verdict !== "APPROVED") {
       return yield* new GateRefused({
@@ -120,6 +151,8 @@ export const commitWorkflow = (
       )
     const pkgAbs = abs(pkgRel, root)
     const pkgPresent = yield* fs.projectPathExists(root, pkgAbs)
+    if (!pkgPresent && approval)
+      return yield* requireFreshReview("The reviewed package is missing.")
     if (!pkgPresent) {
       return yield* new GateRefused({
         gate: "commit",
@@ -135,14 +168,32 @@ export const commitWorkflow = (
             new ArtifactInvalid({ artifact: pkgRel, message: error.message }),
         ),
       )
-    const blocks = extractVerifyBlocks(pkgText)
+    if (
+      approval &&
+      approval.phase_package !== artifactFingerprint(pkgRel, pkgText)
+    )
+      return yield* requireFreshReview("The reviewed package changed.")
+    const blocks = extractVerifyBlocks(
+      state.verify_format ? (parseFrontMatter(pkgText)?.body ?? "") : pkgText,
+      state.verify_format,
+    )
     if (!blocks.length) {
       return yield* new ArtifactInvalid({
         artifact: pkgRel,
-        message: "no verify commands found in phase package (need ```sh block)",
+        message: state.verify_format
+          ? verifySectionHelp
+          : "no verify commands found in phase package (need ```sh block)",
       })
     }
 
+    if (!approval?.verdict)
+      return yield* requireFreshReview(
+        "The old approval lacks a record of the reviewed inputs.",
+      )
+    if ((yield* vcs.reviewFingerprint(root, state.vcs)) !== approval.change)
+      return yield* requireFreshReview(
+        "The reviewed change or its base changed.",
+      )
     const cfg = yield* config.load(root)
     const verifyTimeout = cfg.timeouts_ms.verify ?? 900_000
     const verify = yield* vcs.runVerify(root, blocks, verifyTimeout)
@@ -163,7 +214,29 @@ export const commitWorkflow = (
       params.message?.trim() ||
       `feat: apnea phase ${state.phase_index} (${state.slug})`
 
+    // Git prepares an isolated tree. Check Jujutsu before describe mutates the working copy.
+    if (
+      state.vcs === "jj" &&
+      (yield* vcs.reviewFingerprint(root, state.vcs)) !== approval.change
+    )
+      return yield* requireFreshReview(
+        "Verification changed the reviewed files or their base.",
+      )
     const prepared = yield* vcs.prepareCommit(root, state.vcs, message)
+    if (
+      changeFingerprint(prepared) !== approval.change ||
+      !(yield* fs.projectPathExists(root, pkgAbs)) ||
+      !(yield* fs.projectPathExists(root, reviewAbs)) ||
+      artifactFingerprint(pkgRel, yield* fs.readProjectFile(root, pkgAbs)) !==
+        approval.phase_package ||
+      artifactFingerprint(
+        reviewRel,
+        yield* fs.readProjectFile(root, reviewAbs),
+      ) !== approval.verdict
+    )
+      return yield* requireFreshReview(
+        "The prepared change or the reviewed artifacts changed during verification.",
+      )
 
     // Durable point. From here the transaction survives crashes and
     // cancellation: the anchor below is everything completion needs to
@@ -191,6 +264,7 @@ export const commitWorkflow = (
             no_remaining_phases: noRemainingPhases,
             verify_log: verifyLogRel,
             change_id: prepared.change_id,
+            parents: prepared.parents,
             content_fingerprint: prepared.content_fingerprint,
           }
     yield* store.save(state, root)
@@ -318,10 +392,18 @@ function advanceAndSave({
   verifyLog,
 }: AdvanceArgs): Effect.Effect<ToolResult, AppError> {
   return Effect.gen(function* () {
+    state.completed_phases = [
+      ...(state.completed_phases ?? []),
+      {
+        phase_index: state.phase_index,
+        commit_id: committedId,
+        verify_log: verifyLog,
+      },
+    ]
     if (noRemainingPhases) {
       state.step = "finishing"
       if (state.vcs === "jj") {
-        yield* vcs.setBookmarkAtTerminus(root, state.slug)
+        yield* vcs.setBookmarkAtTerminus(root, state.slug, committedId)
       }
     } else {
       state.phase_index += 1
@@ -331,25 +413,19 @@ function advanceAndSave({
     }
     state.last_error = null
     state.pending_commit = null
+    delete state.phase_review_progress
+    delete state.review_inputs
     yield* store.save(state, root)
 
     const prefix = recovered
       ? `committed phase (recovered transaction ${transactionId})`
       : "committed phase"
-    return ok(
-      `${prefix}; step → ${state.step}`,
-      {
-        vcs_detail: `${state.vcs} commit ${committedId}`,
-        transaction: transactionId,
-        verify_log: verifyLog,
-        step: state.step,
-        phase_index: state.phase_index,
-        next:
-          state.step === "finishing"
-            ? ["dispatch_role kind=pr_description"]
-            : ["dispatch_role kind=phase_package"],
-      },
-      nextAfter(state.step),
-    )
+    return guidedResult(state, `${prefix}; step → ${state.step}`, {
+      vcs_detail: `${state.vcs} commit ${committedId}`,
+      transaction: transactionId,
+      verify_log: verifyLog,
+      step: state.step,
+      phase_index: state.phase_index,
+    })
   })
 }

@@ -76,3 +76,23 @@ describe("renderJson", () => {
     expect(out.legal_next).toEqual(["dispatch_role"])
   })
 })
+
+test("dispatch guidance can be pasted directly into a shell", () => {
+  const result = renderHuman({
+    ok: true,
+    message: "ready",
+    legal_next: ["dispatch_role"],
+    data: { next_args: { kind: "phase_package" } },
+  })
+  expect(result.split("\n")[1]).toBe("next: apnea dispatch phase_package")
+})
+
+test("following the final-phase CLI suggestion finishes instead of starting a phantom phase", () => {
+  const output = renderHuman({
+    ok: true,
+    message: "approved",
+    legal_next: ["workflow_commit_phase"],
+    data: { next_args: { no_remaining_phases: true } },
+  })
+  expect(output).toContain("next: apnea commit --done")
+})
