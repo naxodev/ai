@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises"
 import net from "node:net"
 import { EventEmitter } from "node:events"
+import { layerFromLegacy } from "../session/provider.ts"
 import { NdjsonFramer } from "../session/framing.ts"
 import {
   MusicSessionClientError,
@@ -40,6 +41,7 @@ import {
   resolveConfig,
   defaults,
   layerFromConfig,
+  layer as configLayer,
   MusicSessionConfig,
 } from "../session/config.ts"
 import {
@@ -50,6 +52,7 @@ import {
   Exit,
   Fiber,
   Latch,
+  Layer,
   Random,
   Scope,
 } from "effect"
@@ -63,6 +66,8 @@ import {
 } from "../session/protocol.ts"
 import {
   createFakeProvider,
+  layerWithHooks,
+  MusicSessionServerService,
   startMusicSessionServer,
 } from "../session/server.ts"
 
@@ -2020,6 +2025,62 @@ test("reconnecting client adopts one replacement generation without replay", asy
   }
 })
 
+// Keep real client connections and server teardown. Only the server's idle
+// clock is virtual, so startup load cannot spend its grace before the first hello.
+async function clockedIdleServer(
+  runtime: ReturnType<typeof resolveMusicSessionRuntimePaths>,
+  provider: ReturnType<typeof createFakeProvider>,
+  idleGraceMs: number,
+) {
+  const ready = Promise.withResolvers<(ms: number) => Promise<void>>()
+  const left = Promise.withResolvers<void>()
+  const rejoined = Promise.withResolvers<void>()
+  const stop = Deferred.makeUnsafe<void>()
+  const accepted: net.Socket[] = []
+  let joins = 0
+  const graph = Layer.provide(
+    layerWithHooks(
+      {
+        onAccepted: (socket) => accepted.push(socket),
+        onClientCount: (count) => {
+          if (count === 1 && ++joins === 2) rejoined.resolve()
+          if (count === 0 && joins > 0) left.resolve()
+        },
+      },
+      layerFromLegacy(provider),
+    ),
+    configLayer({ runtime, idleGraceMs }),
+  )
+  const closed = Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const clock = yield* TestClock.make()
+        yield* Effect.gen(function* () {
+          const server = yield* MusicSessionServerService
+          ready.resolve((ms) => Effect.runPromise(clock.adjust(ms)))
+          yield* Effect.raceFirst(server.awaitIdle, Deferred.await(stop))
+        }).pipe(
+          Effect.provide(graph),
+          Effect.provideService(Clock.Clock, clock),
+        )
+      }),
+    ),
+  )
+  void closed.catch(ready.reject)
+  const advance = await ready.promise
+  return {
+    accepted,
+    left: left.promise,
+    rejoined: rejoined.promise,
+    advance,
+    closed,
+    close: async () => {
+      Deferred.doneUnsafe(stop, Effect.void)
+      await closed
+    },
+  }
+}
+
 test("reconnecting client adopts B only after A genuinely idles out", async () => {
   const root = await mkdtemp("/tmp/music-session-idle-reconnect-")
   const runtime = resolveMusicSessionRuntimePaths({
@@ -2028,16 +2089,11 @@ test("reconnecting client adopts B only after A genuinely idles out", async () =
   })
   const firstProvider = createFakeProvider()
   const secondProvider = createFakeProvider()
-  const accepted: net.Socket[] = []
-  let first: Awaited<ReturnType<typeof startMusicSessionServer>> | undefined
+  const first = await clockedIdleServer(runtime, firstProvider, 25)
   let second: Awaited<ReturnType<typeof startMusicSessionServer>> | undefined
   let closeScope: (() => Promise<void>) | undefined
   let managed: ReconnectingMusicSessionClient | undefined
-  let firstUnlinked: (() => void) | undefined
   let replacementStarted: (() => void) | undefined
-  const firstGone = new Promise<void>((resolve) => {
-    firstUnlinked = resolve
-  })
   const replacementWaiting = new Promise<void>((resolve) => {
     replacementStarted = resolve
   })
@@ -2045,14 +2101,7 @@ test("reconnecting client adopts B only after A genuinely idles out", async () =
   let connects = 0
   let launches = 0
   try {
-    first = await startMusicSessionServer(
-      { runtime, idleGraceMs: 25 },
-      firstProvider,
-      {
-        onAccepted: (socket) => accepted.push(socket),
-        onUnlink: () => firstUnlinked?.(),
-      },
-    )
+    await first.advance(24)
     const scope = await Effect.runPromise(Scope.make())
     closeScope = () => Effect.runPromise(Scope.close(scope, Exit.void))
     managed = await Effect.runPromise(
@@ -2069,7 +2118,7 @@ test("reconnecting client adopts B only after A genuinely idles out", async () =
                   hostKind: options.hostKind,
                 }),
               )
-            return Effect.promise(() => firstGone).pipe(
+            return Effect.promise(() => first.closed).pipe(
               Effect.tap(() => Effect.sync(() => replacementStarted?.())),
               Effect.andThen(Deferred.await(releaseReplacement)),
               Effect.andThen(
@@ -2094,7 +2143,11 @@ test("reconnecting client adopts B only after A genuinely idles out", async () =
     const retained = await new Promise<RevisionedState>((resolve) =>
       managed!.subscribeState(resolve),
     )
-    accepted[0]?.destroy()
+    first.accepted[0]!.destroy()
+    await first.left
+    await first.advance(24)
+    expect(existsSync(runtime.socketPath)).toBe(true)
+    await first.advance(1)
     await replacementWaiting
     expect(managed.connection.type).toBe("reconnecting")
     expect(managed.state).toEqual(retained)
@@ -2130,18 +2183,12 @@ test("reconnecting before A's idle grace keeps the same generation", async () =>
     uid: process.getuid?.() ?? -1,
   })
   const provider = createFakeProvider()
-  const accepted: net.Socket[] = []
-  let server: Awaited<ReturnType<typeof startMusicSessionServer>> | undefined
+  const server = await clockedIdleServer(runtime, provider, 100)
   let closeScope: (() => Promise<void>) | undefined
   let managed: ReconnectingMusicSessionClient | undefined
   let connects = 0
   let launches = 0
   try {
-    server = await startMusicSessionServer(
-      { runtime, idleGraceMs: 100 },
-      provider,
-      { onAccepted: (socket) => accepted.push(socket) },
-    )
     const scope = await Effect.runPromise(Scope.make())
     closeScope = () => Effect.runPromise(Scope.close(scope, Exit.void))
     managed = await Effect.runPromise(
@@ -2171,7 +2218,7 @@ test("reconnecting before A's idle grace keeps the same generation", async () =>
       ).pipe(Effect.provideService(Scope.Scope, scope)),
     )
     const firstId = managed.daemonInstanceId
-    accepted[0]?.destroy()
+    server.accepted[0]!.destroy()
     await new Promise<void>((resolve) => {
       managed!.subscribeConnection((state) => {
         if (state.type === "connected" && connects === 2) resolve()
@@ -2181,7 +2228,8 @@ test("reconnecting before A's idle grace keeps the same generation", async () =>
     expect(connects).toBe(2)
     // Pass the canceled deadline: a stale A grace would unlink A and force
     // the Phase 3 launcher path above.
-    await Effect.runPromise(Effect.sleep("150 millis"))
+    await server.rejoined
+    await server.advance(150)
     expect(managed.daemonInstanceId).toBe(firstId)
     expect(launches).toBe(0)
     expect(existsSync(runtime.socketPath)).toBe(true)
