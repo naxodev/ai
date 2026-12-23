@@ -12,7 +12,11 @@ import {
 import { looksLikeShellOnly, shellJoin } from "../domain/herdr.ts"
 import { abs, rel, planPath } from "../domain/paths.ts"
 import { guidedResult } from "./next.ts"
-import { toolAllowed, invalidReviewHint } from "../domain/state-machine.ts"
+import {
+  toolAllowed,
+  invalidReviewHint,
+  reviewTimeoutHint,
+} from "../domain/state-machine.ts"
 import {
   ArtifactInvalid,
   GateRefused,
@@ -353,6 +357,27 @@ export const waitWorkflow = (
       })
     })
 
+    const reviewBudgetSpent = Effect.fn("Apnea.reviewBudgetSpent")(
+      function* () {
+        const now = yield* Clock.currentTimeMillis
+        const exhausted =
+          state.pending_recovery === "review_retry" ||
+          state.pending_recovery === "review_timeout" ||
+          (state.pending_deadline_ms !== null &&
+            now >= state.pending_deadline_ms)
+        state.pending_recovery = exhausted ? "review_timeout" : "review_retry"
+        if (exhausted) state.last_error = reviewTimeoutHint
+        yield* store.save(state, root)
+        if (exhausted)
+          return yield* new GateRefused({
+            gate: "review_budget",
+            message: reviewTimeoutHint,
+            details: { artifact: pendingArtifact },
+          })
+        return pendingResult(now)
+      },
+    )
+
     const advanceOnComplete = (
       fm: ReadArtifact,
       completion: AcceptedArtifactCompletion,
@@ -366,8 +391,7 @@ export const waitWorkflow = (
           const checked = yield* withinBudget(
             vcsSvc.treeFingerprint(root, state.vcs),
           )
-          if (Option.isNone(checked))
-            return pendingResult(yield* Clock.currentTimeMillis)
+          if (Option.isNone(checked)) return yield* reviewBudgetSpent()
           const now = checked.value
           if (now !== state.reviewer_tree_fingerprint)
             return yield* invalidateReview(
@@ -400,8 +424,7 @@ export const waitWorkflow = (
             const checked = yield* withinBudget(
               vcsSvc.reviewFingerprint(root, state.vcs),
             )
-            if (Option.isNone(checked))
-              return pendingResult(yield* Clock.currentTimeMillis)
+            if (Option.isNone(checked)) return yield* reviewBudgetSpent()
             if (
               !pkg ||
               !(yield* fs.projectPathExists(root, abs(pkg, root))) ||

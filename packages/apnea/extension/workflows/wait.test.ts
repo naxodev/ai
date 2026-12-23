@@ -1165,6 +1165,51 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
   )
 
   itEffect(
+    "a second exhausted review check preserves the artifact and asks for a longer local budget",
+    () => {
+      const review = ".apnea/artifacts/plan-review/round-1.md"
+      const fs = seedFs(
+        baseState({
+          step: "plan_review",
+          pending_artifact: review,
+          pending_role: "reviewer",
+          reviewer_tree_fingerprint: "reviewed",
+        }),
+        {
+          [`${ROOT}/${review}`]:
+            "---\nstatus: done\nverdict: APPROVED\n---\nReady.",
+        },
+      )
+      const { layer } = layerOf(fs, {
+        vcs: { treeCheck: Effect.sleep(130_000).pipe(Effect.as("reviewed")) },
+      })
+      return Effect.gen(function* () {
+        const run = (budget_ms: number) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(
+              Effect.result(waitWorkflow({ budget_ms }, ROOT)),
+            )
+            yield* TestClock.adjust(budget_ms)
+            return yield* Fiber.join(fiber)
+          })
+        const first = yield* run(DEFAULT_BUDGET_MS)
+        if (Result.isFailure(first)) throw first.failure
+        expect(first.success.data?.next).toBe("workflow_wait")
+        const second = yield* run(DEFAULT_BUDGET_MS)
+        expect(expectFailure(second, "GateRefused").gate).toBe("review_budget")
+        expect(nextAfter(savedState(fs)).human_next).toContain(
+          "apnea wait --budget=",
+        )
+        expect(savedState(fs).pending_artifact).toBe(review)
+        const final = yield* run(180_000)
+        if (Result.isFailure(final)) throw final.failure
+        expect(final.success.data?.step).toBe("phase_packaging")
+        expect(savedState(fs).pending_recovery).toBeUndefined()
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  itEffect(
     "a slow review check yields a resumable wait before the host kills the call",
     () => {
       const review = ".apnea/artifacts/plan-review/round-1.md"

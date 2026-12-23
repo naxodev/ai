@@ -143,7 +143,13 @@ export const RunStateSchema = Schema.Struct({
   pending_nudged_at: Schema.optionalKey(Schema.NullOr(NonNegativeSafeInteger)),
   pending_final_grace: Schema.optionalKey(Schema.Boolean),
   pending_recovery: Schema.optionalKey(
-    Schema.Literals(["pane_missing", "worker_exited", "timeout"] as const),
+    Schema.Literals([
+      "pane_missing",
+      "worker_exited",
+      "timeout",
+      "review_retry",
+      "review_timeout",
+    ] as const),
   ),
   pending_extended: Schema.optionalKey(Schema.Boolean),
   role_panes: Schema.optionalKey(Schema.Record(Schema.String, PaneRefSchema)),

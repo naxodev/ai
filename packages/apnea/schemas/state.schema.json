@@ -132,7 +132,13 @@
     },
     "pending_final_grace": { "type": "boolean" },
     "pending_recovery": {
-      "enum": ["pane_missing", "worker_exited", "timeout"]
+      "enum": [
+        "pane_missing",
+        "worker_exited",
+        "timeout",
+        "review_retry",
+        "review_timeout"
+      ]
     },
     "pending_extended": { "type": "boolean" },
     "role_panes": {

@@ -35,6 +35,9 @@ export type ToolName = (typeof LEGAL_TOOLS)[Step][number]
 export const invalidReviewHint = (kind: "plan_review" | "code_review") =>
   `Check the changes and stop the previous reviewer. Then run apnea dispatch ${kind} --redeliver for a fresh review.`
 
+export const reviewTimeoutHint =
+  "The review checks ran out of time. Inspect the repository, then run apnea wait --budget=240000 in a local terminal with a longer timeout."
+
 type NextAction = {
   next?: "dispatch_role" | "workflow_wait" | "workflow_commit_phase"
   next_args?: { kind: DispatchKind } | { no_remaining_phases: boolean }
@@ -71,7 +74,13 @@ export function nextAfter(
     return { human_next: "Repair the Apnea configuration, then resume." }
   if (state.invalidated_review)
     return { human_next: invalidReviewHint(state.invalidated_review) }
-  if (state.pending_artifact && state.pending_recovery) {
+  if (state.pending_artifact && state.pending_recovery === "review_timeout")
+    return { human_next: reviewTimeoutHint }
+  if (
+    state.pending_artifact &&
+    state.pending_recovery &&
+    state.pending_recovery !== "review_retry"
+  ) {
     const pending = inferKind(state.pending_artifact)
     const retry = Result.isSuccess(pending)
       ? `apnea dispatch ${pending.success} --redeliver`

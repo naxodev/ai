@@ -62,7 +62,9 @@ export const startWorkflow = (
           state: publicState(existing),
           pending_status: pendingStatus,
           hint:
-            existing.invalidated_review || existing.pending_recovery
+            existing.invalidated_review ||
+            (existing.pending_recovery &&
+              existing.pending_recovery !== "review_retry")
               ? "Worker recovery required. Follow human_next."
               : pendingStatus === "artifact_exists"
                 ? "call workflow_wait to ingest pending artifact"

@@ -145,7 +145,12 @@ export interface RunState {
    * prompted extended its own deadline forever and never timed out.
    */
   pending_final_grace: boolean
-  pending_recovery?: "pane_missing" | "worker_exited" | "timeout"
+  pending_recovery?:
+    | "pane_missing"
+    | "worker_exited"
+    | "timeout"
+    | "review_retry"
+    | "review_timeout"
   /** True once the one-time deadline extension has been consumed. */
   pending_extended: boolean
   /**
