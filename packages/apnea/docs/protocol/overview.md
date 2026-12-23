@@ -55,17 +55,17 @@ Follow the brief. Do not invent paths.
 
 ## Completion
 
-Machine channel: **artifact front-matter only**.
+Write a complete artifact with a header and a nonempty body. For example, a reviewer can approve the work with this file.
 
 ```yaml
 ---
 status: done
-verdict: APPROVED # or CHANGES_REQUIRED; omit for non-review artifacts
-rework: code # optional on code-review CHANGES_REQUIRED; code or phase_package
-nits: | # optional; never blocks alone
-  Consider renaming foo later.
+verdict: APPROVED
 ---
+The checks pass and the change matches the phase package.
 ```
+
+Use the [reviewer brief](../../briefs/reviewer.md) for requests to revise code or the phase package. Copy one example and replace the body with your findings. The parser treats inline comments as part of the value.
 
 Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane without artifact → escalate).
 
@@ -77,7 +77,7 @@ Pane markers are human decoration. Herdr `agent_status` is liveness (dead pane w
 - `dispatch_role` derives round advancement only from that persisted target and consumes it when pending ownership is saved.
 - The deprecated `rework` dispatch parameter remains an assertion through 0.2.x. It grants authority only when migrating ambiguous version-1 planning or coding state.
 - Round increments **only** when the required target is dispatched on the same (phase, gate).
-- Crash / timeout / resume: after proving the prior pane is dead, explicitly dispatch the same kind with `redeliver=true`. It validates pending kind, role, phase, and round, then clears the same artifact without advancing the round. A live or ambiguous pane refuses. Manual/no-Herdr work has no pane proof, so the operator must explicitly request redelivery.
+- Crash / timeout / resume: after proving the prior pane is dead, explicitly dispatch the same kind with `redeliver=true`. It validates the pending kind, role, phase and round. If the reviewed inputs changed, it assigns a fresh review file. Other retries keep their existing target. The round stays the same. A live or ambiguous pane refuses. Manual/no-Herdr work has no pane proof, so the operator must explicitly request redelivery.
 - Pending ownership records `pending_delivery: manual | interactive`. The prepared save writes this before crossing `runInteractivePrompt`. The Herdr adapter saves the acquired pane identity before starting the harness or sending the task prompt. Interruption and uncertain delivery preserve ownership for recovery. Interactive null-pane ownership still refuses redelivery as ambiguous. Version-1 ownership without this field migrates to interactive only when a pane id is already recorded; legacy null-pane ownership remains ambiguous and refuses.
 - Before liveness checks or clear-before-dispatch, redelivery parses the pending artifact with the same acceptance rule as `workflow_wait`. `status: done` completes non-review artifacts; review artifacts also require `verdict: APPROVED | CHANGES_REQUIRED`, legal rework placement, schema-valid rework values, and a valid state transition. Accepted artifacts remain byte-identical and refuse with guidance to call `workflow_wait`. Malformed or incomplete artifacts continue to liveness validation.
 

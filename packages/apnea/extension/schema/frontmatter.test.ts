@@ -36,3 +36,23 @@ test("a completed review with an invalid verdict identifies the field and artifa
   expect(result.failure.artifact).toBe("review.md")
   expect(result.failure.message).toContain("verdict")
 })
+
+for (const source of [
+  "docs/protocol/overview.md",
+  "schemas/artifact-frontmatter.md",
+]) {
+  test(`the first complete review example in ${source} is a usable approval`, () => {
+    const text = readFileSync(
+      new URL("../../" + source, import.meta.url),
+      "utf8",
+    )
+    const approval = [...text.matchAll(/```yaml\n([\s\S]*?)\n```/g)].find(
+      ([, body]) => body?.includes("verdict:"),
+    )?.[1]
+    const result = validateArtifactCompletion(
+      "code_review",
+      parseFrontMatter(approval ?? ""),
+    )
+    expect(Result.isSuccess(result) && result.success?.next).toBe("committing")
+  })
+}
