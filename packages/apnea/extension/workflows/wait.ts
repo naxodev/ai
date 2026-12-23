@@ -1,4 +1,5 @@
 import { Clock, Effect, Exit, Option, Result } from "effect"
+import { rejectedReviewTarget } from "../domain/rounds.ts"
 import { resetRecoveryLadder } from "../domain/recovery.ts"
 import { inferKind } from "../domain/artifact-kind.ts"
 import { deadlineAfter, timeoutMsForKind } from "../domain/timeouts.ts"
@@ -361,7 +362,7 @@ export const waitWorkflow = (
           }
         }
 
-        const { next, rework } = completion
+        let { next, rework } = completion
 
         if (kind === "plan")
           state.phase_count_hint = completion.frontmatter.phase_count ?? null
@@ -398,8 +399,16 @@ export const waitWorkflow = (
           state.required_rework = verdict === "CHANGES_REQUIRED" ? "plan" : null
         }
         if (kind === "code_review") {
-          state.required_rework =
-            verdict === "CHANGES_REQUIRED" ? (rework ?? "code") : null
+          if (verdict === "CHANGES_REQUIRED") {
+            rework = rejectedReviewTarget(
+              state,
+              cfg.review_round_cap,
+              rework ?? "code",
+              completion.frontmatter.progress,
+            )
+            next = rework === "phase_package" ? "phase_packaging" : "coding"
+            state.required_rework = rework
+          } else state.required_rework = null
         }
         state.step = next
         state.pending_artifact = null

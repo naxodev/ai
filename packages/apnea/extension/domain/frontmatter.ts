@@ -49,6 +49,7 @@ export function parseFrontMatter(text: string): FrontMatter | null {
     verdict: fields.verdict,
     nits: fields.nits,
     rework: fields.rework,
+    progress: fields.progress,
     raw,
     body,
   }

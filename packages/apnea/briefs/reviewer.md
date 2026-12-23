@@ -55,6 +55,8 @@ Order matters:
 
 Use `rework: code | phase_package` with a code-review `CHANGES_REQUIRED` verdict. Use `code` for implementation defects and `phase_package` for planner-owned package defects. Omit `rework` on `APPROVED`.
 
+A rejected code review may include `progress: stalled` if the same acceptance problem persists. Use `progress: advanced` when the revision made meaningful progress. Explain the evidence in the body. Omit this field from approvals and plan reviews.
+
 ## Rules
 
 - Binary **Verdict** only; nits never replace CHANGES_REQUIRED.

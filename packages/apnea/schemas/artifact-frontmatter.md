@@ -23,7 +23,7 @@ rework: phase_package
 Add a verification command that checks the empty input case.
 ```
 
-Only rejected code reviews can specify `rework`. Use `phase_package` for a package revision or `code` for implementation changes. The default is `code`. An optional multiline `nits` field never changes the verdict. See the [reviewer brief](../briefs/reviewer.md) for complete examples.
+Only rejected code reviews can specify `rework`. Use `phase_package` for a package revision or `code` for implementation changes. The default is `code`. Only a rejected code review may include `progress: advanced` or `progress: stalled`. A stalled review asks the planner for a revised package within the current round allowance. An optional multiline `nits` field never changes the verdict. See the [reviewer brief](../briefs/reviewer.md) for complete examples.
 
 ## Plans
 

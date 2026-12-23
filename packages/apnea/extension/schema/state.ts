@@ -146,6 +146,15 @@ export const RunStateSchema = Schema.Struct({
   role_panes: Schema.optionalKey(Schema.Record(Schema.String, PaneRefSchema)),
   package_root: Schema.String,
   reviewer_tree_fingerprint: Schema.NullOr(Schema.String),
+  phase_review_progress: Schema.optionalKey(
+    Schema.Struct({
+      rejected_tree: Schema.NullOr(Schema.String),
+      recovery_round: Schema.NullOr(PositiveSafeInteger),
+      decision: Schema.NullOr(
+        Schema.Literals(["stalled_after_replan", "round_limit"] as const),
+      ),
+    }),
+  ),
   review_inputs: Schema.optionalKey(
     Schema.Struct({
       change: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
@@ -361,6 +370,9 @@ export function decodeRunState(
     ),
     package_root: d.package_root,
     reviewer_tree_fingerprint: d.reviewer_tree_fingerprint,
+    ...(d.phase_review_progress
+      ? { phase_review_progress: { ...d.phase_review_progress } }
+      : {}),
     ...(d.review_inputs ? { review_inputs: { ...d.review_inputs } } : {}),
     current_phase_package: d.current_phase_package,
     current_code_review: d.current_code_review,

@@ -24,6 +24,7 @@ export const FrontMatterResultSchema = Schema.Struct({
   verdict: Schema.optional(VerdictSchema),
   nits: Schema.optional(Schema.String),
   rework: Schema.optional(ReworkTargetSchema),
+  progress: Schema.optional(Schema.Literals(["advanced", "stalled"] as const)),
 })
 
 export type FrontMatterResult = typeof FrontMatterResultSchema.Type
@@ -108,6 +109,16 @@ export function validateArtifactCompletion(
     )
   }
 
+  if (
+    fm.progress !== undefined &&
+    (kind !== "code_review" || fm.verdict !== "CHANGES_REQUIRED")
+  )
+    return Result.fail(
+      new ArtifactInvalid({
+        artifact,
+        message: "Only a rejected code review can assess progress.",
+      }),
+    )
   const count = kind === "plan" ? fm.phase_count : undefined
   if (
     count !== undefined &&
@@ -128,6 +139,7 @@ export function validateArtifactCompletion(
       ...(count !== undefined ? { phase_count: Number(count) } : {}),
       ...(requireVerdict ? { verdict: fm.verdict } : {}),
       nits: fm.nits,
+      progress: fm.progress,
       ...(kind === "code_review" && fm.rework ? { rework: fm.rework } : {}),
     },
     artifact,

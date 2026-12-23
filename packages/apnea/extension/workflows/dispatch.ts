@@ -22,6 +22,7 @@ import {
 import { resetRecoveryLadder } from "../domain/recovery.ts"
 import {
   exceedsRoundCap,
+  reviewDecision,
   getRound,
   roundKey,
   setRound,
@@ -170,6 +171,13 @@ export const dispatchWorkflow = (
       return yield* allowed.failure
     }
 
+    const decision = reviewDecision(state)
+    if (decision)
+      return yield* new GateRefused({
+        gate: "scope_decision",
+        message: decision,
+        details: { review: state.current_code_review },
+      })
     if (state.pending_artifact != null && !redeliver) {
       return yield* new GateRefused({
         gate: "dispatch_pending",

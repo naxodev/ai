@@ -162,6 +162,11 @@ export interface RunState {
   package_root: string
   /** Tree snapshot fingerprint before reviewer dispatch */
   reviewer_tree_fingerprint: string | null
+  phase_review_progress?: {
+    rejected_tree: string | null
+    recovery_round: number | null
+    decision: "stalled_after_replan" | "round_limit" | null
+  }
   review_inputs?: { change: string; phase_package: string; verdict?: string }
   /** Last known phase package path for verify/commit */
   current_phase_package: string | null
@@ -188,6 +193,7 @@ export interface FrontMatter {
   verdict?: string
   nits?: string
   rework?: string
+  progress?: string
   raw: string
   body: string
 }

@@ -145,6 +145,20 @@
       }
     },
     "package_root": { "type": "string" },
+    "phase_review_progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rejected_tree", "recovery_round", "decision"],
+      "properties": {
+        "rejected_tree": { "type": ["string", "null"] },
+        "recovery_round": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "decision": { "enum": ["stalled_after_replan", "round_limit", null] }
+      }
+    },
     "review_inputs": {
       "type": "object",
       "additionalProperties": false,

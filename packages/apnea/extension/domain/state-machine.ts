@@ -1,6 +1,11 @@
 import { Result } from "effect"
 import { IllegalTool } from "../errors.ts"
-import { exceedsRoundCap, getRound, roundKey } from "./rounds.ts"
+import {
+  exceedsRoundCap,
+  getRound,
+  roundKey,
+  reviewDecision,
+} from "./rounds.ts"
 import type { ReworkTarget, Role, Step, RunState } from "./types.ts"
 
 /** Legal next steps after a successful transition from `step`. */
@@ -44,6 +49,7 @@ export function nextAfter(
     | "rounds"
     | "required_rework"
     | "review_resets"
+    | "phase_review_progress"
   >,
   cap?: number | null,
 ): NextAction {
@@ -70,6 +76,8 @@ export function nextAfter(
       next_args: { no_remaining_phases: count === state.phase_index },
     }
   }
+  const decision = reviewDecision(state)
+  if (decision) return { human_next: decision }
   const kind = state.required_rework ?? allowedKinds(state.step)[0]
   if (!kind) return {}
   if (kind !== "pr_description" && cap !== undefined) {

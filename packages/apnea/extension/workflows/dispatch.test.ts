@@ -2463,3 +2463,120 @@ describe("dispatchWorkflow through the real Herdr adapter", () => {
     )
   })
 })
+
+describe("stalled code reviews", () => {
+  const gate = "phase-01/code_review"
+  const review = ".apnea/artifacts/phase-01/round-2/code-review.md"
+  const rejected =
+    "---\nstatus: done\nverdict: CHANGES_REQUIRED\n---\nThe acceptance test still fails."
+  const pending = (extra: Partial<RunState> = {}) =>
+    baseState({
+      step: "code_review",
+      rounds: { [gate]: 2 },
+      pending_artifact: review,
+      pending_role: "reviewer",
+      reviewer_tree_fingerprint: "same",
+      current_phase_package:
+        ".apnea/artifacts/phase-01/round-1/phase-package.md",
+      phase_review_progress: {
+        rejected_tree: "same",
+        recovery_round: null,
+        decision: null,
+      },
+      ...extra,
+    })
+  itEffect(
+    "the same rejected change goes back to the planner once, then a human decides",
+    () => {
+      const fs = seedFs(pending(), { [ROOT + "/" + review]: rejected })
+      const { layer } = layerOf(fs, {
+        vcs: { fingerprint: "same" },
+        cfg: { ...INTERACTIVE_CFG, review_round_cap: 5 },
+        herdr: { enabled: false },
+      })
+      return Effect.gen(function* () {
+        const result = yield* waitWorkflow({}, ROOT)
+        expect(result.data?.next_args).toEqual({ kind: "phase_package" })
+        for (const kind of ["phase_package", "code", "code_review"] as const) {
+          const sent = yield* dispatchWorkflow({ kind }, ROOT)
+          expect(sent.data?.round).toBe(3)
+          fs.files.set(
+            ROOT + "/" + sent.data?.artifact,
+            kind === "code_review"
+              ? rejected
+              : "---\nstatus: done\n---\nTried another approach.",
+          )
+          const response = yield* waitWorkflow({}, ROOT)
+          if (kind === "code_review") {
+            expect(response.data?.human_next).toContain(
+              "apnea reset-rounds " + gate,
+            )
+            expect(response.data?.next).toBeUndefined()
+          }
+        }
+        const refused = yield* Effect.result(
+          dispatchWorkflow({ kind: "code" }, ROOT),
+        )
+        expect(expectFailure(refused, "GateRefused").gate).toBe(
+          "scope_decision",
+        )
+        yield* resetRoundsWorkflow({ gate }, ROOT)
+        expect(savedState(fs).phase_review_progress).toBeUndefined()
+        expect(
+          (yield* dispatchWorkflow({ kind: "code" }, ROOT)).data?.round,
+        ).toBe(4)
+        expect(fs.files.get(ROOT + "/" + review)).toBe(rejected)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+  for (const [progress, kind] of [
+    ["advanced", "code"],
+    ["stalled", "phase_package"],
+    ["invalid", null],
+  ] as const)
+    itEffect(
+      `explicit review progress ${progress} is validated before assigning rework`,
+      () => {
+        const fs = seedFs(pending(), {
+          [ROOT + "/" + review]: rejected.replace(
+            "status: done",
+            "status: done\nprogress: " + progress,
+          ),
+        })
+        const { layer } = layerOf(fs, { vcs: { fingerprint: "same" } })
+        return Effect.gen(function* () {
+          const result = yield* Effect.result(waitWorkflow({}, ROOT))
+          if (!kind) {
+            expectFailure(result, "ArtifactInvalid")
+            expect(savedState(fs).pending_artifact).toBe(review)
+            return
+          }
+          if (Result.isFailure(result)) throw result.failure
+          expect(result.success.data?.next_args).toEqual({ kind })
+        }).pipe(Effect.provide(layer))
+      },
+    )
+  itEffect(
+    "planner recovery never adds a round beyond the configured human allowance",
+    () => {
+      const fs = seedFs(pending(), { [ROOT + "/" + review]: rejected })
+      const { layer } = layerOf(fs, {
+        vcs: { fingerprint: "same" },
+        cfg: { ...INTERACTIVE_CFG, review_round_cap: 2 },
+        herdr: { enabled: false },
+      })
+      return Effect.gen(function* () {
+        const result = yield* waitWorkflow({}, ROOT)
+        expect(result.data?.human_next).toContain("apnea reset-rounds " + gate)
+        const denied = yield* Effect.result(
+          dispatchWorkflow({ kind: "phase_package" }, ROOT),
+        )
+        expect(expectFailure(denied, "GateRefused").gate).toBe("round_cap")
+        yield* resetRoundsWorkflow({ gate }, ROOT)
+        const sent = yield* dispatchWorkflow({ kind: "phase_package" }, ROOT)
+        expect(sent.data?.round).toBe(3)
+        expect(fs.files.get(ROOT + "/" + sent.data?.task)).toContain(review)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+})

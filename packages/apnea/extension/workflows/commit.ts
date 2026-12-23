@@ -409,6 +409,7 @@ function advanceAndSave({
     }
     state.last_error = null
     state.pending_commit = null
+    delete state.phase_review_progress
     delete state.review_inputs
     yield* store.save(state, root)
 
