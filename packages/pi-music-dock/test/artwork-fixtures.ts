@@ -72,3 +72,11 @@ export const PNG_TRUNCATED_BASE64 = Buffer.from([
 export const BMP_BASE64 = Buffer.from("BM..............", "ascii").toString(
 	"base64",
 );
+
+/** Route fixture responses by endpoint so unexpected requests fail the test. */
+export function isCatalogSearch(input: string | URL | Request) {
+	const url = new URL(input instanceof Request ? input.url : input);
+	return (
+		url.origin === "https://itunes.apple.com" && url.pathname === "/search"
+	);
+}

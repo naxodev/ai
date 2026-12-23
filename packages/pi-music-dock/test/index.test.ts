@@ -26,7 +26,11 @@ import {
 	musicChipOverlayContract,
 	musicSidebarOverlayContract,
 } from "../extensions/music-dock/index.ts";
-import { PNG_1X1_BASE64, PNG_1X1_BYTES } from "./artwork-fixtures.ts";
+import {
+	isCatalogSearch,
+	PNG_1X1_BASE64,
+	PNG_1X1_BYTES,
+} from "./artwork-fixtures.ts";
 
 type Timer = { callback: () => void; active: boolean };
 
@@ -1000,7 +1004,7 @@ test("provider failure falls back to catalog art and paints ready presentation",
 		fetch: async (input) => {
 			requests.push(String(input));
 			const href = String(input);
-			if (href.includes("itunes.apple.com/search")) {
+			if (isCatalogSearch(href)) {
 				return new Response(
 					JSON.stringify({
 						results: [
@@ -1017,7 +1021,7 @@ test("provider failure falls back to catalog art and paints ready presentation",
 					{ status: 200 },
 				);
 			}
-			if (href.includes("mzstatic.com")) {
+			if (new URL(href).origin === "https://is1-ssl.mzstatic.com") {
 				return new Response(PNG_1X1_BYTES, { status: 200 });
 			}
 			throw new Error(`unexpected ${href}`);
@@ -1052,7 +1056,7 @@ test("replacement aborts in-flight catalog fallback so late art cannot paint", a
 	const dock = setup(async () => client, {
 		fetch: async (input) => {
 			const href = String(input);
-			if (href.includes("itunes.apple.com/search")) {
+			if (isCatalogSearch(href)) {
 				catalogStarts++;
 				await catalogGate.promise;
 				return new Response(
