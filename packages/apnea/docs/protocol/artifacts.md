@@ -17,8 +17,9 @@
         round-1/
           phase-package.md
           coder-result.md
-          code-review.md
-          verify.log             # written by workflow_commit_phase
+          review-<uuid>/
+            code-review.md
+            verify.log           # written by workflow_commit_phase
       phase-02/
         ...
       pr-description.md
@@ -84,7 +85,9 @@ For a given target path, `dispatch_role` deletes or renames away any existing fi
 
 On rework after CHANGES_REQUIRED, the **round number increases** and the path changes (`round-2/...`), so history is preserved.
 
-On crash redelivery, `dispatch_role` requires `redeliver=true`, matching pending ownership, and proof that any recorded pane is dead. It clears and reuses the same path without advancing the round. Manual/no-Herdr ownership requires an explicit operator request because no pane can provide liveness evidence.
+Each new code review has a unique directory. A late write to a superseded review cannot approve a later revision. Existing pending reviews directly under `round-N/` keep their original paths.
+
+On crash redelivery, `dispatch_role` requires `redeliver=true`, matching pending ownership, and proof that any recorded pane is dead. It clears and reuses the same path without advancing the round. If the reviewed package or change has changed since dispatch, Apnea assigns a fresh code-review path within that round. Manual/no-Herdr ownership requires an explicit operator request because no pane can provide liveness evidence.
 
 `state.json.pending_delivery` records whether pending ownership crossed a `manual` or `interactive` delivery boundary. Dispatch persists `interactive` before calling `runInteractivePrompt`. The Herdr adapter then requires a successful ownership save with the acquired pane identity before starting the harness or sending the task prompt. Interruption retains that ownership for recovery. Submission and acceptance-query failures preserve the task and pending Artifact because delivery may have occurred. Proven pre-delivery failures restore the prior state. Legacy or interrupted acquisition can still leave a null pane identity; redelivery refuses that ambiguous state. Completion clears the mode with every other pending field, and rollback restores the prior mode.
 

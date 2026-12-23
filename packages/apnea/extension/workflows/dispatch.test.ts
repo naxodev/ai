@@ -237,14 +237,53 @@ describe("dispatchWorkflow (fake layers)", () => {
     return Effect.gen(function* () {
       yield* waitWorkflow({}, ROOT)
       expect(savedState(fakeFs).required_rework).toBe("plan")
-      const result = yield* dispatchWorkflow({ kind: "plan" }, ROOT)
+      const result = yield* dispatchWorkflow(
+        { kind: "plan", task_markdown: "Extra instructions" },
+        ROOT,
+      )
       if (!result.ok) throw new Error("plan rework refused")
       const task = fakeFs.files.get(`${ROOT}/${String(result.data?.task)}`)
+      expect(task).toContain("Extra instructions")
       expect(task).toContain(review)
       expect(task).not.toContain(".apnea/artifacts/")
       expect(task).not.toContain("plan-review/round-3.md")
     }).pipe(Effect.provide(layer))
   })
+  for (const kind of ["code", "phase_package", "code_review"] as const) {
+    itEffect(
+      `custom ${kind} instructions cannot hide the package or rework source`,
+      () => {
+        const pkg = ".apnea/artifacts/phase-01/round-1/phase-package.md"
+        const rejection = ".apnea/artifacts/phase-01/round-1/code-review.md"
+        const fake = seedFs(
+          baseState({
+            step:
+              kind === "code"
+                ? "coding"
+                : kind === "phase_package"
+                  ? "phase_packaging"
+                  : "code_review",
+            current_code_review: rejection,
+            current_phase_package: pkg,
+            required_rework: kind === "code_review" ? null : kind,
+          }),
+        )
+        const { layer } = layerOf(fake, { herdr: { enabled: false } })
+        return Effect.gen(function* () {
+          const result = yield* dispatchWorkflow(
+            { kind, task_markdown: "User priorities" },
+            ROOT,
+          )
+          const task = fake.files.get(`${ROOT}/${String(result.data?.task)}`)
+          expect(task).toContain("User priorities")
+          expect(task).toContain(pkg)
+          if (kind === "code_review") expect(task).toContain("coder-result.md")
+          else expect(task).toContain(rejection)
+        }).pipe(Effect.provide(layer))
+      },
+    )
+  }
+
   itEffect("wrong step → IllegalTool", () => {
     const fsFake = seedFs(baseState({ step: "committing" }))
     const { layer } = layerOf(fsFake)

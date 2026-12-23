@@ -3,6 +3,7 @@ import {
   formatVerifyBlock,
   verifySectionHelp,
 } from "../domain/verify-commands.ts"
+import { randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { Cause, Clock, Effect, Exit, Result } from "effect"
 import { inferKind } from "../domain/artifact-kind.ts"
@@ -106,6 +107,10 @@ ${opts.extra}
 - Do not edit \`.apnea/state.json\`.
 - Do not commit / push.
 `
+}
+
+function freshReviewPath(roundDir: string) {
+  return path.join(roundDir, "review-" + randomUUID(), "code-review.md")
 }
 
 function codeReviewRoundKey(phaseIndex: number): string {
@@ -438,85 +443,74 @@ export const dispatchWorkflow = (
       })
     }
 
-    // Resolve artifact path
+    const roundDir = phaseDir(state.phase_index, round, root, state.run_id)
+    const plan = rel(planPath(root, state.run_id), root)
+    const pkg =
+      state.current_phase_package ??
+      rel(
+        path.join(
+          phaseDir(state.phase_index, 1, root, state.run_id),
+          "phase-package.md",
+        ),
+        root,
+      )
+    const rejection = state.current_code_review
     let artifactAbs: string
-    let extra = params.task_markdown?.trim() || ""
-
+    let extra: string
     switch (params.kind) {
       case "plan":
         artifactAbs = planPath(root, state.run_id)
-        if (!extra) {
-          extra = `Produce full plan for goal. Vertical phases with acceptance + verify commands.`
-          if (round > 1)
-            extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id), root)}\`.`
-        }
+        extra =
+          "Produce a full plan for the goal. Include vertical phases with acceptance criteria and verify commands."
+        if (round > 1)
+          extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id), root)}\`.`
         break
       case "plan_review":
         artifactAbs = planReviewPath(round, root, state.run_id)
-        extra =
-          extra ||
-          `Review plan at \`${rel(planPath(root, state.run_id), root)}\`.\nWrite verdict front-matter.`
+        extra = `Review plan at \`${plan}\`.\nWrite verdict front-matter.`
         break
-      case "phase_package": {
-        const d = phaseDir(state.phase_index, round, root, state.run_id)
-        artifactAbs = path.join(d, "phase-package.md")
-        extra =
-          extra ||
-          (isRework || (redeliver && state.current_code_review !== null)
-            ? `Revise the phase ${state.phase_index} package after code review \`${state.current_code_review}\`. Preserve approved-plan scope and address package findings.`
-            : `Emit phase package for phase ${state.phase_index} only from approved plan \`${rel(planPath(root, state.run_id), root)}\`.`)
+      case "phase_package":
+        artifactAbs = path.join(roundDir, "phase-package.md")
+        extra = `Emit phase package for phase ${state.phase_index} only from approved plan \`${plan}\`.`
+        if (isRework || (redeliver && rejection))
+          extra += `\nRevise the phase ${state.phase_index} package \`${pkg}\` after code review \`${rejection}\`. Preserve approved-plan scope and address package findings.`
         break
-      }
-      case "code": {
-        const d = phaseDir(state.phase_index, round, root, state.run_id)
-        artifactAbs = path.join(d, "coder-result.md")
-        const pkg =
-          state.current_phase_package ??
-          rel(
-            path.join(
-              phaseDir(state.phase_index, 1, root, state.run_id),
-              "phase-package.md",
-            ),
-            root,
-          )
-        extra =
-          extra ||
-          `Implement phase package \`${pkg}\` only.` +
-            (state.current_code_review
-              ? `\nAddress the review at \`${state.current_code_review}\`.`
-              : "")
+      case "code":
+        artifactAbs = path.join(roundDir, "coder-result.md")
+        extra = `Implement phase package \`${pkg}\` only.`
+        if (rejection) extra += `\nAddress the review at \`${rejection}\`.`
         break
-      }
       case "code_review": {
-        const d = phaseDir(state.phase_index, round, root, state.run_id)
-        artifactAbs = path.join(d, "code-review.md")
-        const pkg =
-          state.current_phase_package ??
-          rel(
-            path.join(
-              phaseDir(state.phase_index, 1, root, state.run_id),
-              "phase-package.md",
-            ),
-            root,
-          )
-        const coder = rel(path.join(d, "coder-result.md"), root)
-        extra =
-          extra ||
-          `1) Compare phase package \`${pkg}\` to plan.\n2) Review code vs package.\n3) Check coder result \`${coder}\`.`
+        // A delayed answer from an invalidated review must never approve new work.
+        // A redelivery still belongs to its original round and attempt.
+        const prior =
+          redeliver && pendingArtifact
+            ? path.posix.basename(path.posix.dirname(pendingArtifact))
+            : ""
+        const attempt =
+          /^review-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(prior)
+            ? prior
+            : ""
+        artifactAbs = redeliver
+          ? path.join(roundDir, attempt, "code-review.md")
+          : freshReviewPath(roundDir)
+        const coder = rel(path.join(roundDir, "coder-result.md"), root)
+        extra = `1) Compare phase package \`${pkg}\` to plan \`${plan}\`.\n2) Review code vs package.\n3) Check coder result \`${coder}\`.`
         break
       }
       case "pr_description":
         artifactAbs = prDescriptionPath(root, state.run_id)
-        extra = extra || "Write PR description summarizing all phases."
+        extra = `Write a PR description summarizing all phases of \`${plan}\`.`
         break
     }
+    const instructions = params.task_markdown?.trim()
+    if (instructions) extra += "\n\n" + instructions
 
     let packageDigest: string | undefined
     if (state.verify_format === "section") {
       if (params.kind === "phase_package") extra += "\n" + verifySectionHelp
       if (params.kind === "code" || params.kind === "code_review") {
-        const pkg = state.current_phase_package
-        if (!pkg)
+        if (!state.current_phase_package)
           return yield* new GateRefused({
             gate: "phase_package",
             message: "No phase package has been accepted.",
@@ -538,7 +532,7 @@ export const dispatchWorkflow = (
       }
     }
 
-    const artifactRel = rel(artifactAbs, root)
+    let artifactRel = rel(artifactAbs, root)
     if (redeliver && artifactRel !== pendingArtifact) {
       return yield* new GateRefused({
         gate: "redelivery",
@@ -600,15 +594,6 @@ export const dispatchWorkflow = (
     ])
 
     if (params.kind === "code_review") {
-      const pkg =
-        state.current_phase_package ??
-        rel(
-          path.join(
-            phaseDir(state.phase_index, 1, root, state.run_id),
-            "phase-package.md",
-          ),
-          root,
-        )
       if (
         !packageDigest &&
         (yield* fs.projectPathExists(root, abs(pkg, root)))
@@ -619,11 +604,19 @@ export const dispatchWorkflow = (
         )
         state.current_phase_package = pkg
       }
-      if (packageDigest)
-        state.review_inputs = {
-          phase_package: packageDigest,
-          change: yield* vcsSvc.reviewFingerprint(root, state.vcs),
+      if (packageDigest) {
+        const change = yield* vcsSvc.reviewFingerprint(root, state.vcs)
+        const prior = state.review_inputs
+        if (
+          redeliver &&
+          prior &&
+          (prior.change !== change || prior.phase_package !== packageDigest)
+        ) {
+          artifactAbs = freshReviewPath(roundDir)
+          artifactRel = rel(artifactAbs, root)
         }
+        state.review_inputs = { phase_package: packageDigest, change }
+      }
     }
     if (role === "reviewer") {
       state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
