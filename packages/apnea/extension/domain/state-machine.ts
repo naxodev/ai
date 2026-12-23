@@ -31,6 +31,9 @@ export const LEGAL_TOOLS: Record<
 
 export type ToolName = (typeof LEGAL_TOOLS)[Step][number]
 
+export const invalidReviewHint = (kind: "plan_review" | "code_review") =>
+  `Check the changes and stop the previous reviewer. Then run apnea dispatch ${kind} --redeliver for a fresh review.`
+
 type NextAction = {
   next?: "dispatch_role" | "workflow_wait" | "workflow_commit_phase"
   next_args?: { kind: DispatchKind } | { no_remaining_phases: boolean }
@@ -50,6 +53,7 @@ export function nextAfter(
     | "required_rework"
     | "review_resets"
     | "phase_review_progress"
+    | "invalidated_review"
   >,
   cap?: number | null,
 ): NextAction {
@@ -63,6 +67,8 @@ export function nextAfter(
   if (state.step === "done") return { human_next: "apnea finish" }
   if (cap === null)
     return { human_next: "Repair the Apnea configuration, then resume." }
+  if (state.invalidated_review)
+    return { human_next: invalidReviewHint(state.invalidated_review) }
   if (state.pending_artifact) return { next: "workflow_wait" }
   if (state.step === "committing") {
     const count = state.phase_count_hint

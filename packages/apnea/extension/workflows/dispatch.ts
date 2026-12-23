@@ -238,7 +238,11 @@ export const dispatchWorkflow = (
           pendingArtifact,
           state.verify_format,
         )
-        if (Result.isSuccess(completion) && completion.success !== null) {
+        if (
+          state.invalidated_review !== params.kind &&
+          Result.isSuccess(completion) &&
+          completion.success !== null
+        ) {
           return yield* new GateRefused({
             gate: "redelivery",
             message:
@@ -471,10 +475,15 @@ export const dispatchWorkflow = (
         extra =
           "Produce a full plan for the goal. Set phase_count in the plan header. Include vertical phases with acceptance criteria and verify commands."
         if (round > 1)
-          extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id), root)}\`.`
+          extra += `\nAddress the review at \`${rel(planReviewPath(round - 1, root, state.run_id, state.plan_review_input?.attempt), root)}\`.`
         break
       case "plan_review":
-        artifactAbs = planReviewPath(round, root, state.run_id)
+        artifactAbs = planReviewPath(
+          round,
+          root,
+          state.run_id,
+          redeliver ? state.plan_review_input?.attempt : undefined,
+        )
         extra = `Review plan at \`${plan}\`.\nWrite verdict front-matter.`
         break
       case "phase_package":
@@ -603,6 +612,47 @@ export const dispatchWorkflow = (
     const profileFingerprint =
       "sha256:" + createHash("sha256").update(profileIdentity).digest("hex")
 
+    if (params.kind === "plan_review") {
+      const file = abs(plan, root)
+      if (yield* fs.projectPathExists(root, file)) {
+        const text = yield* fs.readProjectFile(root, file)
+        const accepted = validateArtifactCompletion(
+          "plan",
+          parseFrontMatter(text),
+          plan,
+        )
+        if (Result.isFailure(accepted)) return yield* accepted.failure
+        if (!accepted.success)
+          return yield* new ArtifactInvalid({
+            artifact: plan,
+            message: "Complete the plan before requesting review.",
+          })
+        const digest = artifactFingerprint(plan, text)
+        const previous = state.plan_review_input
+        const fresh =
+          redeliver &&
+          (state.invalidated_review === "plan_review" ||
+            previous?.digest !== digest)
+        const attempt = fresh
+          ? randomUUID()
+          : redeliver
+            ? previous?.attempt
+            : undefined
+        if (fresh) {
+          artifactAbs = planReviewPath(round, root, state.run_id, attempt)
+          artifactRel = rel(artifactAbs, root)
+        }
+        state.plan_review_input = { digest, ...(attempt ? { attempt } : {}) }
+        state.phase_count_hint =
+          accepted.success.frontmatter.phase_count ?? null
+      } else if (state.verify_format || state.plan_review_input) {
+        return yield* new ArtifactInvalid({
+          artifact: plan,
+          message: "Restore the plan before requesting review.",
+        })
+      }
+    }
+
     // Apply the untracked-file limit before creating an isolated Git index.
     if (role === "reviewer") {
       state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
@@ -627,8 +677,10 @@ export const dispatchWorkflow = (
         const prior = state.review_inputs
         if (
           redeliver &&
-          prior &&
-          (prior.change !== change || prior.phase_package !== packageDigest)
+          (state.invalidated_review === "code_review" ||
+            !prior ||
+            prior.change !== change ||
+            prior.phase_package !== packageDigest)
         ) {
           artifactAbs = freshReviewPath(roundDir)
           artifactRel = rel(artifactAbs, root)
@@ -637,6 +689,7 @@ export const dispatchWorkflow = (
       }
     }
 
+    delete state.invalidated_review
     // clear-before-dispatch
     yield* fs.mkdirProject(root, path.dirname(artifactAbs))
     let backupAbs: string | null = null

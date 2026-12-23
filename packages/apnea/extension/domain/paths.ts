@@ -55,11 +55,12 @@ export function planReviewPath(
   round: number,
   root = cwd(),
   runId?: string,
+  attempt?: string,
 ): string {
   return path.join(
     artifactsDir(root, runId),
     "plan-review",
-    `round-${round}.md`,
+    attempt ? `round-${round}-${attempt}.md` : `round-${round}.md`,
   )
 }
 

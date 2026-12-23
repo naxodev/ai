@@ -291,6 +291,60 @@ for (const backend of ["git", "jj"] as const) {
   )
 }
 
+test("only the plan the reviewer actually sees can schedule the last phase", async () => {
+  const f = fixture()
+  await f.ok("start", "Review plan counts")
+  const planText = (count: number) =>
+    `---\nstatus: done\nphase_count: ${count}\n---\nWork in ${count} phases.`
+  const plan = await f.complete("plan", planText(1))
+  f.write(plan, planText(2))
+  const review = await f.dispatch("plan_review")
+  f.write(review, approved)
+  await f.ok("wait")
+  expect((await f.ok("status")).data?.state).toMatchObject({
+    phase_count_hint: 2,
+  })
+}, 30_000)
+
+for (const kind of ["plan_review", "code_review"] as const)
+  test(`a stale ${kind} approval stays invalid after restoring the reviewed bytes and restarting`, async () => {
+    const f = fixture()
+    f.identify()
+    await f.ok("start", "Require a new review")
+    const plan = await f.complete("plan", done + "Implement greeting")
+    let input = plan
+    if (kind === "code_review") {
+      await f.complete("plan_review", approved)
+      input = await f.complete("phase_package", pkg())
+      f.write("greeting.txt", "hello\n")
+      await f.complete("code", done + "Wrote greeting")
+    }
+    const original = f.read(input)
+    const file = await f.dispatch(kind)
+    f.write(input, original + "\nNew requirement")
+    f.write(file, approved)
+    expect(await f.call("wait")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("--redeliver"),
+    })
+    const resume = f.fresh("resume")
+    expect(resume.data?.human_next).toContain(
+      "apnea dispatch " + kind + " --redeliver",
+    )
+    expect(resume.data?.next).toBeUndefined()
+    f.write(input, original)
+    expect((await f.call("wait")).ok).toBe(false)
+    const fresh = String(
+      (await f.ok("dispatch", kind, "--redeliver")).data?.artifact,
+    )
+    expect(fresh).not.toBe(file)
+    expect(f.read(file)).toBe(approved)
+    f.write(fresh, approved)
+    expect((await f.ok("wait")).data?.step).toBe(
+      kind === "plan_review" ? "phase_packaging" : "committing",
+    )
+  }, 30_000)
+
 test("one recommendation drives two phases through both rework paths and a restart", async () => {
   const f = fixture()
   f.identify()

@@ -159,6 +159,19 @@
         "decision": { "enum": ["stalled_after_replan", "round_limit", null] }
       }
     },
+    "invalidated_review": { "enum": ["plan_review", "code_review"] },
+    "plan_review_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest"],
+      "properties": {
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "attempt": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        }
+      }
+    },
     "review_inputs": {
       "type": "object",
       "additionalProperties": false,

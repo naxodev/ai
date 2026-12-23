@@ -155,6 +155,19 @@ export const RunStateSchema = Schema.Struct({
       ),
     }),
   ),
+  invalidated_review: Schema.optionalKey(
+    Schema.Literals(["plan_review", "code_review"] as const),
+  ),
+  plan_review_input: Schema.optionalKey(
+    Schema.Struct({
+      digest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      attempt: Schema.optionalKey(
+        Schema.String.check(
+          Schema.isPattern(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/),
+        ),
+      ),
+    }),
+  ),
   review_inputs: Schema.optionalKey(
     Schema.Struct({
       change: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
@@ -372,6 +385,12 @@ export function decodeRunState(
     reviewer_tree_fingerprint: d.reviewer_tree_fingerprint,
     ...(d.phase_review_progress
       ? { phase_review_progress: { ...d.phase_review_progress } }
+      : {}),
+    ...(d.invalidated_review
+      ? { invalidated_review: d.invalidated_review }
+      : {}),
+    ...(d.plan_review_input
+      ? { plan_review_input: { ...d.plan_review_input } }
       : {}),
     ...(d.review_inputs ? { review_inputs: { ...d.review_inputs } } : {}),
     current_phase_package: d.current_phase_package,

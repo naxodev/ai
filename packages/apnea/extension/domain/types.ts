@@ -167,6 +167,8 @@ export interface RunState {
     recovery_round: number | null
     decision: "stalled_after_replan" | "round_limit" | null
   }
+  invalidated_review?: "plan_review" | "code_review"
+  plan_review_input?: { digest: string; attempt?: string }
   review_inputs?: { change: string; phase_package: string; verdict?: string }
   /** Last known phase package path for verify/commit */
   current_phase_package: string | null

@@ -1095,6 +1095,34 @@ describe("dispatchWorkflow (fake layers)", () => {
     },
   )
 
+  itEffect(
+    "redelivering a legacy review without recorded inputs isolates a delayed verdict",
+    () => {
+      const pending = ".apnea/artifacts/phase-01/round-1/code-review.md"
+      const pkg = ".apnea/artifacts/phase-01/round-1/phase-package.md"
+      const f = seedFs(
+        baseState({
+          step: "code_review",
+          pending_role: "reviewer",
+          pending_delivery: "manual",
+          pending_artifact: pending,
+          current_phase_package: pkg,
+        }),
+        { [ROOT + "/" + pkg]: "old package" },
+      )
+      const { layer } = layerOf(f, { herdr: { enabled: false } })
+      return Effect.gen(function* () {
+        const next = yield* dispatchWorkflow(
+          { kind: "code_review", redeliver: true },
+          ROOT,
+        )
+        expect(next.data?.artifact).not.toBe(pending)
+        expect(savedState(f).pending_artifact).toBe(
+          next.data?.artifact as string,
+        )
+      }).pipe(Effect.provide(layer))
+    },
+  )
   itEffect("complete manual artifact refuses explicit redelivery", () => {
     const fsFake = seedFs(baseState({ step: "planning" }))
     const manual = layerOf(fsFake, { herdr: { enabled: false } })

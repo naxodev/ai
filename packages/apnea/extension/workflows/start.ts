@@ -61,8 +61,9 @@ export const startWorkflow = (
         {
           state: publicState(existing),
           pending_status: pendingStatus,
-          hint:
-            pendingStatus === "artifact_exists"
+          hint: existing.invalidated_review
+            ? "Review invalidated. Follow human_next."
+            : pendingStatus === "artifact_exists"
               ? "call workflow_wait to ingest pending artifact"
               : pendingStatus === "artifact_missing"
                 ? "offer same-round dispatch_role redeliver=true after proving the prior delivery is dead"

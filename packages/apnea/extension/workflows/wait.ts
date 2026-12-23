@@ -10,9 +10,9 @@ import {
   parseFrontMatter,
 } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly, shellJoin } from "../domain/herdr.ts"
-import { abs, rel } from "../domain/paths.ts"
+import { abs, rel, planPath } from "../domain/paths.ts"
 import { guidedResult } from "./next.ts"
-import { toolAllowed } from "../domain/state-machine.ts"
+import { toolAllowed, invalidReviewHint } from "../domain/state-machine.ts"
 import {
   ArtifactInvalid,
   GateRefused,
@@ -196,6 +196,11 @@ export const waitWorkflow = (
       })
     }
     const pendingArtifact = state.pending_artifact
+    if (state.invalidated_review)
+      return yield* new GateRefused({
+        gate: "reviewer_clean_tree",
+        message: invalidReviewHint(state.invalidated_review),
+      })
 
     const cfg = yield* config.load(root)
 
@@ -330,6 +335,24 @@ export const waitWorkflow = (
           : result
       })
 
+    const invalidateReview = Effect.fn("Apnea.invalidateReview")(function* (
+      reason: string,
+    ) {
+      if (kind !== "code_review" && kind !== "plan_review")
+        return yield* new GateRefused({
+          gate: "reviewer_clean_tree",
+          message: reason,
+        })
+      state.invalidated_review = kind
+      state.last_error = reason
+      yield* store.save(state, root)
+      return yield* new GateRefused({
+        gate: "reviewer_clean_tree",
+        message: reason + " " + invalidReviewHint(kind),
+        details: { artifact: pendingArtifact },
+      })
+    })
+
     const advanceOnComplete = (
       fm: ReadArtifact,
       completion: AcceptedArtifactCompletion,
@@ -346,20 +369,22 @@ export const waitWorkflow = (
           if (Option.isNone(checked))
             return pendingResult(yield* Clock.currentTimeMillis)
           const now = checked.value
-          if (now !== state.reviewer_tree_fingerprint) {
-            state.last_error = "reviewer dirtied file tree"
-            yield* store.save(state, root)
-            return yield* new GateRefused({
-              gate: "reviewer_clean_tree",
-              message:
-                "reviewer dirty-tree detection: file content changed during review — escalate to human",
-              details: {
-                before: state.reviewer_tree_fingerprint,
-                after: now,
-                artifact: pendingArtifact,
-              },
-            })
-          }
+          if (now !== state.reviewer_tree_fingerprint)
+            return yield* invalidateReview(
+              "The file tree changed during review.",
+            )
+        }
+
+        if (kind === "plan_review" && state.plan_review_input) {
+          const file = planPath(root, state.run_id)
+          if (
+            !(yield* fs.projectPathExists(root, file)) ||
+            artifactFingerprint(
+              rel(file, root),
+              yield* fs.readProjectFile(root, file),
+            ) !== state.plan_review_input.digest
+          )
+            return yield* invalidateReview("The plan changed during review.")
         }
 
         let { next, rework } = completion
@@ -379,17 +404,16 @@ export const waitWorkflow = (
               return pendingResult(yield* Clock.currentTimeMillis)
             if (
               !pkg ||
+              !(yield* fs.projectPathExists(root, abs(pkg, root))) ||
               artifactFingerprint(
                 pkg,
                 yield* fs.readProjectFile(root, abs(pkg, root)),
               ) !== state.review_inputs.phase_package ||
               checked.value !== state.review_inputs.change
             )
-              return yield* new GateRefused({
-                gate: "reviewer_clean_tree",
-                message:
-                  "The phase package or base changed during review. Restore the reviewed inputs before accepting the verdict.",
-              })
+              return yield* invalidateReview(
+                "The phase package or base changed during review.",
+              )
             state.review_inputs.verdict = fm.fingerprint
           } else delete state.review_inputs
           state.current_code_review = pendingArtifact

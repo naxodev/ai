@@ -95,6 +95,7 @@ The CLI prints a runnable next command. JSON results expose one `legal_next` too
 ## Commit
 
 - Orchestrator only.
+- Plan review records the plan and its current phase count at dispatch. If a review input changes before acceptance, `wait` keeps the old response as evidence. Stop the prior reviewer and follow the `--redeliver` command in `data.human_next`. The new review uses its own path. Restoring the old bytes cannot revive a refused verdict.
 - Code review records the candidate change, base and phase package. Approval also records the exact review artifact. Git uses the isolated index tree and full branch ref. Jujutsu uses the change ID, parent revisions and non-Apnea file changes.
 - Apnea checks these inputs before verification and before it saves a commit transaction. A change invalidates approval and sends the phase back to code review. Use `apnea dispatch code_review` after restoring any missing files. Older approvals without recorded inputs also need a fresh review. A saved transaction still resumes directly.
 - These checks detect drift in a trusted working copy. Workers can write repository files, including workflow state. The checks do not isolate workers.
