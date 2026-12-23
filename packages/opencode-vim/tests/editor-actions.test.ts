@@ -1,3 +1,4 @@
+import { promptEditor } from "../opentui-editor.ts"
 import { runImplementation } from "./parity-harness.ts"
 import { describe, expect, test } from "bun:test"
 import {
@@ -155,6 +156,94 @@ function run(
 }
 
 describe("editor action adapter", () => {
+  test.each(["Café 音楽 🎵", "a\tb🇺🇾", "a日本b", "e\u0301\t👩‍🚀 👍🏽"])(
+    "0v$y copies all of %s through native cell offsets",
+    async (text) => {
+      const { renderer, renderOnce } = await createTestRenderer({
+        width: 48,
+        height: 4,
+      })
+      const native = new TextareaRenderable(editorContext(renderer), {
+        id: "clipboard-unicode",
+        initialValue: text,
+      })
+      renderer.root.add(native)
+      native.focus()
+      const editor = promptEditor(native)
+      const state = createVimState("normal")
+      const register = { value: "", linewise: false }
+      const clipboard: string[] = []
+      const effects = {
+        ...mutableEffects(state),
+        writeClipboard: (value: string) => {
+          clipboard.push(value)
+        },
+      }
+      const history = createVimHistory(text)
+      const press = (keys: string) => {
+        for (const key of keys) {
+          syncVisualState(editor, state, effects, false)
+          runActions(
+            editor,
+            transition(state, key).actions,
+            register,
+            state,
+            history,
+            effects,
+          )
+        }
+      }
+      try {
+        await renderOnce()
+        press("0v$")
+        expect(native.getSelectedText()).toBe(text)
+        press("y")
+        expect(clipboard).toEqual([text])
+        expect(register.value).toBe(text)
+        press("0v$d")
+        expect(native.plainText).toBe("")
+        press("u")
+        expect(native.plainText).toBe(text)
+        expect(native.cursorOffset).toBe(0)
+      } finally {
+        native.destroy()
+        renderer.destroy()
+      }
+    },
+  )
+  test("a native cursor after wide text or a tab edits the intended character", async () => {
+    const { renderer } = await createTestRenderer({ width: 40, height: 4 })
+    const text = "音楽\tcontext\n👩‍🚀 next"
+    const native = new TextareaRenderable(editorContext(renderer), {
+      id: "native-after-wide",
+      initialValue: text,
+    })
+    const editor = promptEditor(native)
+    const state = createVimState("normal")
+    const register = { value: "", linewise: false }
+    try {
+      for (const target of ["context", "next"]) {
+        native.setText(text)
+        const index = text.indexOf(target)
+        native.cursorOffset = native.editBuffer.stringIndexToCellOffset(index)
+        runActions(
+          editor,
+          transition(state, "x").actions,
+          register,
+          state,
+          createVimHistory(text),
+          mutableEffects(state),
+        )
+        expect(native.plainText).toBe(
+          text.slice(0, index) + text.slice(index + 1),
+        )
+        expect(register.value).toBe(target.charAt(0))
+      }
+    } finally {
+      native.destroy()
+      renderer.destroy()
+    }
+  })
   test.each([
     {
       key: "w",

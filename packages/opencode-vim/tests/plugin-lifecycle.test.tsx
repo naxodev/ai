@@ -15,6 +15,10 @@ function deferred<T>() {
 }
 
 class HostEditor {
+  readonly editBuffer = {
+    stringIndexToCellOffset: (index: number) => index,
+    cellOffsetToStringIndex: (offset: number) => offset,
+  }
   cursorOffset = 0
   cursorStyle = { style: "line" as const, blinking: true }
   isDestroyed = false
