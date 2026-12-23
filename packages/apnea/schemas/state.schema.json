@@ -207,7 +207,7 @@
             "branch": {
               "type": "string",
               "minLength": 1,
-              "pattern": "^refs/heads/apnea/(?!.*\\.\\.)(?!.*\\.lock(?:/|$))(?!.*\\.$)[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+              "pattern": "^refs/heads/apnea/(?![./])(?![\\s\\S]*(?:\\.\\.|@\\{|\\.lock(?:/|$)|/[./]|[./]$))[^\\\\\\u0000-\\u0020\\u007f~^:?*\\[]+$",
               "description": "Full ref for the prepared commit, for example refs/heads/apnea/feature/docs"
             },
             "parent_commit": {

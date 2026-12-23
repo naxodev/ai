@@ -790,7 +790,7 @@ function gitCurrentBranchWithCommand(
 ): Effect.Effect<string | null, VcsError> {
   return runCommand("git", ["symbolic-ref", "-q", "HEAD"], root).pipe(
     Effect.flatMap((result) => {
-      if (result.ok) return Effect.succeed(result.stdout.trim())
+      if (result.ok) return Effect.succeed(result.stdout.replace(/\r?\n$/, ""))
       if (result.code === 1 && result.stdout.trim() === "") {
         return Effect.succeed(null)
       }
@@ -1574,11 +1574,8 @@ export const VcsLive = Layer.effect(
     ): Effect.Effect<string, VcsError> =>
       Effect.gen(function* () {
         const branch = `apnea/${slug}`
-        const cur = yield* requireCommand(
-          run("git", ["rev-parse", "--abbrev-ref", "HEAD"], root),
-          "git rev-parse HEAD",
-        )
-        if (cur.stdout.trim() === branch) return branch
+        const cur = yield* gitCurrentBranchWithCommand(root, run)
+        if (cur === `refs/heads/${branch}`) return branch
         const exists = yield* run(
           "git",
           ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`],

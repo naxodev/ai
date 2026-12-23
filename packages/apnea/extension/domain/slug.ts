@@ -8,6 +8,6 @@ export function slugify(s: string): string {
   )
 }
 
-// Keep branch creation and crash recovery on the same portable subset of Git refs.
+// Keep Git's namespace and component rules without losing existing Unicode refs.
 export const apneaBranchPattern =
-  /^refs\/heads\/apnea\/(?!.*\.\.)(?!.*\.lock(?:\/|$))(?!.*\.$)[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/
+  /^refs\/heads\/apnea\/(?![.\/])(?![\s\S]*(?:\.\.|@\{|\.lock(?:\/|$)|\/[.\/]|[.\/]$))[^\\\u0000-\u0020\u007f~^:?*\[]+$/

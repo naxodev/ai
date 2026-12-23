@@ -156,22 +156,23 @@ function fixture(backend: "git" | "jj" = "git") {
   }
 }
 
-test("a nested Git slug survives an interrupted commit without a second commit", async () => {
-  const f = fixture()
-  await f.ok("start", "Add greeting", "--slug=hello/docs")
-  await f.phase()
-  expect(await f.call("commit", "--done")).toMatchObject({
-    ok: false,
-    error: expect.stringContaining("commit-tree"),
-  })
-  f.identify()
-  expect((await f.ok("status")).data?.state).toMatchObject({
-    step: "committing",
-  })
-  f.fresh("commit")
-  expect(f.vcs("rev-list", "--count", "HEAD")).toBe("2")
-  expect(f.vcs("branch", "--show-current")).toBe("apnea/hello/docs")
-}, 20_000)
+for (const slug of ["hello/docs", "team/café", "team/fix+docs"])
+  test(`the nested Git slug ${slug} survives an interrupted commit without a second commit`, async () => {
+    const f = fixture()
+    await f.ok("start", "Add greeting", `--slug=${slug}`)
+    await f.phase()
+    expect(await f.call("commit", "--done")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("commit-tree"),
+    })
+    f.identify()
+    expect((await f.ok("status")).data?.state).toMatchObject({
+      step: "committing",
+    })
+    f.fresh("commit")
+    expect(f.vcs("rev-list", "--count", "HEAD")).toBe("2")
+    expect(f.vcs("branch", "--show-current")).toBe(`apnea/${slug}`)
+  }, 20_000)
 
 test("coding cannot begin with ambiguous checks and the reviewer sees every selected command", async () => {
   const f = fixture()

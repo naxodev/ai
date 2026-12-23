@@ -173,6 +173,41 @@ describe("RunStateSchema", () => {
     }
   })
 
+  test("valid pre-upgrade Git transactions keep their original nested branch and reject other namespaces", () => {
+    for (const branch of [
+      "refs/heads/apnea/team/café",
+      "refs/heads/apnea/team/fix+docs",
+      "refs/heads/apnea/@release",
+    ]) {
+      const result = decodeRunState({
+        ...fullState,
+        vcs: "git",
+        step: "committing",
+        pending_commit: { ...gitPendingCommitFixture(), branch },
+      })
+      if (Result.isFailure(result)) throw result.failure
+      expect(result.success.pending_commit).toMatchObject({ branch })
+    }
+    for (const branch of [
+      "refs/heads/main",
+      "refs/heads/apnea/..",
+      "refs/heads/apnea/team/.hidden",
+      "refs/heads/apnea//feature",
+      "refs/heads/apnea/abc.lock/ref",
+      "refs/heads/apnea/name\nother",
+    ]) {
+      expect(
+        Result.isFailure(
+          decodeRunState({
+            ...fullState,
+            vcs: "git",
+            step: "committing",
+            pending_commit: { ...gitPendingCommitFixture(), branch },
+          }),
+        ),
+      ).toBe(true)
+    }
+  })
   test("a null legacy floating exit field decodes and is not retained", () => {
     const r = decodeRunState({ ...fullState, pending_floating_exit: null })
     expect(Result.isSuccess(r)).toBe(true)

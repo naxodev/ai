@@ -108,7 +108,7 @@ export const startWorkflow = (
       return yield* new GateRefused({
         gate: "slug",
         message:
-          "Use a branch slug such as feature/docs with letters, digits, dots, underscores or hyphens.",
+          "Use a valid Git branch suffix such as feature/docs. Avoid spaces, empty components, leading dots and .lock suffixes.",
       })
     }
 
