@@ -41,7 +41,7 @@ export type FakeVcsOptions = {
 export type FakeVcsRecorder = {
   prepares: Array<{ root: string; vcs: VcsBackend; message: string }>
   completions: Array<{ root: string; vcs: VcsBackend; pending: PendingCommit }>
-  bookmarks: Array<{ root: string; slug: string }>
+  bookmarks: Array<{ root: string; slug: string; committedId: string }>
   verifyRuns: Array<{
     root: string
     blocks: readonly VerifyBlock[]
@@ -160,12 +160,12 @@ export function fakeVcsLayer(opts: FakeVcsOptions = {}): {
         return opts.commitDetail ?? `${vcs} commit ${pending.id}`
       }),
 
-    setBookmarkAtTerminus: (root, slug) =>
+    setBookmarkAtTerminus: (root, slug, committedId) =>
       Effect.gen(function* () {
         if (opts.failBookmark) {
           return yield* toError(opts.failBookmark)
         }
-        recorder.bookmarks.push({ root, slug })
+        recorder.bookmarks.push({ root, slug, committedId })
       }),
 
     runVerify: (root, blocks, timeoutMs) =>

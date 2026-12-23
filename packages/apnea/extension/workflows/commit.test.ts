@@ -563,7 +563,11 @@ echo unreachable
         expect(recovered.ok).toBe(true)
         if (recovered.ok) expect(recovered.data?.step).toBe("finishing")
         expect(retryVcs.recorder.bookmarks).toEqual([
-          { root: ROOT, slug: "demo" },
+          {
+            root: ROOT,
+            slug: "demo",
+            committedId: "jj commit fake-jj-transaction-id",
+          },
         ])
         const after = yield* store.require(ROOT)
         expect(after.pending_commit).toBeNull()
@@ -589,7 +593,13 @@ echo unreachable
         expect(result.data?.next).toBe("dispatch_role")
         expect(result.data?.next_args).toEqual({ kind: "pr_description" })
       }
-      expect(vcs.bookmarks).toEqual([{ root: ROOT, slug: "demo" }])
+      expect(vcs.bookmarks).toEqual([
+        {
+          root: ROOT,
+          slug: "demo",
+          committedId: "jj commit fake-jj-transaction-id",
+        },
+      ])
     }).pipe(Effect.provide(layer))
   })
 

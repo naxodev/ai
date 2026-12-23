@@ -112,3 +112,5 @@ The CLI prints a runnable next command. JSON results expose one `legal_next` too
 ## Concurrency
 
 One run per repo. Resume an existing run or use the human-facing abandon flow. A done run can instead be archived with `apnea finish` after worker termination is confirmed.
+
+Jujutsu may have several revisions with one change ID. Apnea resolves the working copy and its single parent to full commit IDs. It checks the prepared parent, transaction marker and product diff before advancing. It checks the final commit again after moving workflow files out of the changeset. The bookmark and history use this final commit ID. Apnea refuses ambiguous ancestry and leaves divergent siblings alone.

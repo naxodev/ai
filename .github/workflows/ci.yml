@@ -63,6 +63,12 @@ jobs:
       - name: Typecheck affected packages
         run: bunx nx affected -t typecheck
 
+      - name: Install Jujutsu for commit recovery tests
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew install jj
+          jj --version
+
       - name: Test affected packages
         if: matrix.os != 'windows-latest'
         run: bunx nx affected -t test

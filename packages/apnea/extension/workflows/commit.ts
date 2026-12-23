@@ -396,7 +396,7 @@ function advanceAndSave({
     if (noRemainingPhases) {
       state.step = "finishing"
       if (state.vcs === "jj") {
-        yield* vcs.setBookmarkAtTerminus(root, state.slug)
+        yield* vcs.setBookmarkAtTerminus(root, state.slug, committedId)
       }
     } else {
       state.phase_index += 1
