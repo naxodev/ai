@@ -126,6 +126,11 @@ const loaded = await discoverAndLoadExtensions(
   join(cwd, "agent"),
 )
 if (loaded.errors.length) throw new Error(JSON.stringify(loaded.errors))
+const apnea = loaded.extensions.map(extension => extension.commands.get("apnea")).find(Boolean)
+if (!apnea) throw new Error("Packed Apnea command is missing")
+const notices = []
+await apnea.handler("history", {ui:{notify: (text) => notices.push(text)}})
+if (!notices.some(text => text.includes("No completed runs"))) throw new Error("Packed adapter and core do not support /apnea history together")
 const tools = loaded.extensions.flatMap(extension => [...extension.tools.values()])
 for (const name of ["workflow_status", "workflow_wait", "dispatch_role"])
   if (!tools.some(tool => tool.definition.name === name)) throw new Error("Missing tool " + name)

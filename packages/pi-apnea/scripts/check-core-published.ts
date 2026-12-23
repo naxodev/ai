@@ -29,6 +29,12 @@ export async function checkCorePublished(
     )
   }
 
+  // A lockfile can retain the oldest allowed core even after a new release.
+  if (Bun.semver.satisfies("0.3.0", range))
+    throw new Error(
+      "Apnea 0.3.0 lacks guided resume, doctor, finish and history. Publish the updated core, then raise the pi-apnea dependency floor.",
+    )
+
   const attempts = options.attempts ?? 60
   const retryDelayMs = options.retryDelayMs ?? 5_000
   if (!Number.isInteger(attempts) || attempts < 1) {
@@ -38,7 +44,13 @@ export async function checkCorePublished(
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const versions = await options.queryVersions()
-      if (versions.some((version) => Bun.semver.satisfies(version, range)))
+      const compatible = versions.filter((version) =>
+        Bun.semver.satisfies(version, range),
+      )
+      if (
+        compatible.length &&
+        compatible.every((version) => Bun.semver.satisfies(version, ">0.3.0"))
+      )
         return
     } catch {
       // Registry visibility and network failures use the same bounded retry.

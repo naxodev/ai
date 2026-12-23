@@ -40,6 +40,10 @@ export async function checkPublishedCore(
     registry?: string
   } = {},
 ): Promise<string> {
+  if (Bun.semver.satisfies("0.6.0", range))
+    throw new Error(
+      "Music-core 0.6.0 lacks recording-scoped seeks. Publish the updated core, then raise both music host dependency floors.",
+    )
   const run = options.run ?? runBoundedCommand
   const attempts = options.attempts ?? 10
   const delay = options.retryDelayMs ?? 5_000
@@ -74,8 +78,12 @@ export async function checkPublishedCore(
         !versions.every((v) => typeof v === "string")
       )
         throw new Error("Invalid registry versions response")
-      const version = versions.find((v) => Bun.semver.satisfies(v, range))
-      if (version) return version
+      const compatible = versions.filter((v) => Bun.semver.satisfies(v, range))
+      if (
+        compatible.length &&
+        compatible.every((v) => Bun.semver.satisfies(v, ">0.6.0"))
+      )
+        return compatible[0]!
       diagnostic = `Visible versions: ${versions.join(", ") || "none"}`
     } catch (error) {
       diagnostic = String(error)

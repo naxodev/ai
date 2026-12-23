@@ -114,6 +114,8 @@ gh workflow run publish.yml -f tag=<project>@vX.Y.Z
 
 The workflow is idempotent. It succeeds without republishing when the exact package version already exists.
 
+Release the updated Apnea and music cores before their adapters. Apnea 0.3.0 lacks the guided resume and archive operations. Music-core 0.6.0 can apply a seek to a replacement recording. After publishing each core, update its dependent manifests, regenerate `bun.lock` and run `bun run compatibility:docs:write`. The publication checks reject a range that still allows an incompatible core, even if a newer version is already available. Local smoke tests use the coordinated source archives.
+
 Music host package gates require the staged `music-core` version to satisfy the host's declared dependency range. Their coordinated-source smokes still install local core tarballs. Before publishing a new host version, CI also runs `bun run --cwd packages/<host> prepublish:core` for `opencode-music-player` and `pi-music-dock`.
 
 This network-only gate queries the public npm registry up to ten times, with a 15-second command deadline and five seconds between attempts. It then packs the host and installs it in a temporary consumer with a fresh npm cache, no workspace configuration, and no core override. Installation has a three-minute deadline. A 30-second probe verifies the resolved core manifest range and loads the host. Pi's supported peer versions use its development pins. Temporary files are removed afterward. Command termination may add up to ten seconds to each deadline.
