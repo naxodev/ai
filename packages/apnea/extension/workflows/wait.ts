@@ -566,6 +566,7 @@ export const waitWorkflow = (
           if (!info.ok) {
             lastStatus = "pane_missing"
             if (now - dispatchedAt > GRACE_MS) {
+              state.pending_recovery = "pane_missing"
               state.last_error = `role pane missing while waiting for ${pendingArtifact}`
               yield* store.save(state, root)
               return yield* new HerdrError({
@@ -607,12 +608,7 @@ export const waitWorkflow = (
                 "herdr",
                 ...paneReadRecentArgs(paneId),
               ])
-              const paneOutputExit = yield* Effect.exit(
-                herdr.paneReadRecent(paneId),
-              )
-              const paneOutput = Exit.isSuccess(paneOutputExit)
-                ? paneOutputExit.value
-                : null
+              state.pending_recovery = "worker_exited"
               state.last_error = `${role} reported done without complete artifact ${pendingArtifact}`
               yield* store.save(state, root)
               return yield* new HerdrError({
@@ -623,7 +619,6 @@ export const waitWorkflow = (
                   artifact: pendingArtifact,
                   last_agent_status: lastStatus,
                   transcript_command: transcriptCommand,
-                  pane_output: paneOutput,
                   hint: `inspect the terminal pane with: ${transcriptCommand}`,
                 },
               })
@@ -653,6 +648,7 @@ export const waitWorkflow = (
                 if (!isCompleteArtifact(again, { requireVerdict })) {
                   shellOnlyPolls += 1
                   if (shellOnlyPolls >= DEAD_POLLS_NEEDED) {
+                    state.pending_recovery = "worker_exited"
                     state.last_error = `role pane shell-only without artifact ${pendingArtifact}`
                     yield* store.save(state, root)
                     return yield* new HerdrError({
@@ -749,6 +745,7 @@ export const waitWorkflow = (
         yield* Effect.sleep(Math.min(poll, Math.max(0, budgetEnd - afterPolls)))
       }
 
+      state.pending_recovery = "timeout"
       state.last_error = `timeout waiting for ${pendingArtifact}`
       yield* store.save(state, root)
       // Report what the role ACTUALLY got, not what config allows. The

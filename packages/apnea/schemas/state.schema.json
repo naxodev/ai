@@ -131,6 +131,9 @@
       "maximum": 9007199254740991
     },
     "pending_final_grace": { "type": "boolean" },
+    "pending_recovery": {
+      "enum": ["pane_missing", "worker_exited", "timeout"]
+    },
     "pending_extended": { "type": "boolean" },
     "role_panes": {
       "type": "object",

@@ -19,6 +19,7 @@ import type { RunState } from "./types.ts"
  * them first would let a caller observe a pending role with no deadline.
  */
 export function resetRecoveryLadder(state: RunState): void {
+  delete state.pending_recovery
   state.pending_nudged_at = null
   state.pending_final_grace = false
   state.pending_extended = false

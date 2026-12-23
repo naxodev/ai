@@ -90,7 +90,8 @@ The CLI prints a runnable next command. JSON results expose one `legal_next` too
 1. Re-resolve panes by role label (respawn if needed).
 2. If expected artifact has valid front-matter → ingest and advance.
 3. Else report state; **offer** explicit `redeliver=true` after liveness checks — never auto-dispatch.
-4. Skip clean-tree check on resume.
+4. If a worker exits, disappears or times out, inspect the worker and follow `data.human_next`. The error includes a local inspection command for an exited pane. Apnea leaves transcript access to the operator.
+5. Skip clean-tree check on resume.
 
 ## Commit
 

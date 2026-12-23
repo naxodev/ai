@@ -142,6 +142,9 @@ export const RunStateSchema = Schema.Struct({
   ),
   pending_nudged_at: Schema.optionalKey(Schema.NullOr(NonNegativeSafeInteger)),
   pending_final_grace: Schema.optionalKey(Schema.Boolean),
+  pending_recovery: Schema.optionalKey(
+    Schema.Literals(["pane_missing", "worker_exited", "timeout"] as const),
+  ),
   pending_extended: Schema.optionalKey(Schema.Boolean),
   role_panes: Schema.optionalKey(Schema.Record(Schema.String, PaneRefSchema)),
   package_root: Schema.String,
@@ -386,6 +389,7 @@ export function decodeRunState(
     ...(d.phase_review_progress
       ? { phase_review_progress: { ...d.phase_review_progress } }
       : {}),
+    ...(d.pending_recovery ? { pending_recovery: d.pending_recovery } : {}),
     ...(d.invalidated_review
       ? { invalidated_review: d.invalidated_review }
       : {}),

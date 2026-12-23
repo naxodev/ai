@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Fiber, Layer, Result } from "effect"
 import { TestClock } from "effect/testing"
-import type { DispatchKind } from "../domain/state-machine.ts"
+import { nextAfter, type DispatchKind } from "../domain/state-machine.ts"
 import { statePath } from "../domain/paths.ts"
 import type { ApneaConfig, RunState } from "../domain/types.ts"
 import { HerdrError, toToolResult } from "../errors.ts"
@@ -609,7 +609,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
   )
 
   itEffect(
-    "new and reused regular panes reporting done fail immediately with best-effort output — terminal exit is a broken role/artifact contract, not an idle stall",
+    "new and reused regular panes report an exit without leaking the private transcript",
     () => {
       const artifact = ".apnea/artifacts/plan.md"
       const cases = [
@@ -661,9 +661,13 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
               last_agent_status: "done",
               transcript_command:
                 "herdr pane read pane-1 --source recent-unwrapped --lines 80 --format text",
-              pane_output: testCase.paneOutput,
             })
-            expect(t.herdr.paneReads).toEqual(["pane-1"])
+            expect(error.details).not.toHaveProperty("pane_output")
+            expect(t.herdr.paneReads).toEqual([])
+            expect(nextAfter(t.state()).next).toBeUndefined()
+            expect(nextAfter(t.state()).human_next).toContain(
+              "apnea dispatch plan --redeliver",
+            )
             expect(t.herdr.paneRuns).toHaveLength(0)
             expect(t.state().pending_final_grace).toBe(false)
           }).pipe(Effect.provide(t.layer))
@@ -741,6 +745,9 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         const result = yield* Effect.result(Fiber.join(fiber))
         const e = expectFailure(result, "HerdrError")
         expect(e.message).toContain("pane gone")
+        expect(nextAfter(savedState(fakeFs)).human_next).toContain(
+          "apnea dispatch code --redeliver",
+        )
         expect(savedState(fakeFs).step).toBe("coding")
       }).pipe(Effect.provide(layer))
     },
@@ -772,6 +779,9 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         const e = expectFailure(result, "HerdrError")
         expect(e.message).toContain("harness exited")
         expect(e.details?.foreground).toEqual(["zsh"])
+        expect(nextAfter(savedState(fsFake)).human_next).toContain(
+          "apnea dispatch code --redeliver",
+        )
       }).pipe(Effect.provide(layer))
     },
   )

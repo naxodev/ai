@@ -1,4 +1,5 @@
 import { Result } from "effect"
+import { inferKind } from "./artifact-kind.ts"
 import { IllegalTool } from "../errors.ts"
 import {
   exceedsRoundCap,
@@ -54,6 +55,7 @@ export function nextAfter(
     | "review_resets"
     | "phase_review_progress"
     | "invalidated_review"
+    | "pending_recovery"
   >,
   cap?: number | null,
 ): NextAction {
@@ -69,6 +71,15 @@ export function nextAfter(
     return { human_next: "Repair the Apnea configuration, then resume." }
   if (state.invalidated_review)
     return { human_next: invalidReviewHint(state.invalidated_review) }
+  if (state.pending_artifact && state.pending_recovery) {
+    const pending = inferKind(state.pending_artifact)
+    const retry = Result.isSuccess(pending)
+      ? `apnea dispatch ${pending.success} --redeliver`
+      : "the same dispatch with --redeliver"
+    return {
+      human_next: `Inspect the worker and artifact. Run apnea wait if the artifact is complete. Only after confirming the worker stopped, use ${retry}.`,
+    }
+  }
   if (state.pending_artifact) return { next: "workflow_wait" }
   if (state.step === "committing") {
     const count = state.phase_count_hint

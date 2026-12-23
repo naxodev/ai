@@ -787,6 +787,7 @@ export const dispatchWorkflow = (
       state.pending_deadline_ms = deadlineAfter(launchedAt, roleTimeoutMs)
       if (isRework) state.required_rework = null
       resetRecoveryLadder(state)
+      state.last_error = null
     }
 
     // Persist ownership before crossing an external launch boundary. If this
