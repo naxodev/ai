@@ -19,6 +19,7 @@ import { AlbumArtwork } from "./artwork.tsx"
 import { Waveform, type PlayerPresentationSource } from "./waveform.tsx"
 
 export type UiState = {
+  artworkDisabled?: boolean
   loading: boolean
   error: string | null
   player: import("./types.ts").PlayerState | null
@@ -585,7 +586,7 @@ export function SidebarPlayer(props: {
         )}
       </Show>
 
-      <Show when={!track()?.artwork_disabled}>
+      <Show when={!props.state.artworkDisabled && !track()?.artwork_disabled}>
         <box flexDirection="row" justifyContent="center">
           <box width={24} height={12} overflow="hidden">
             <Show

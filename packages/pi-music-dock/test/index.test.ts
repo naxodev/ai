@@ -215,7 +215,7 @@ function setup(
 			input: string | URL | Request,
 			init?: RequestInit,
 		) => Promise<Response>;
-		artworkMode?: string;
+		artworkMode?: string | null;
 		tui?: TuiMainScreen;
 		collapseOnStreaming?: boolean;
 		now?: () => number;
@@ -348,7 +348,11 @@ function setup(
 		{
 			registerFlag: () => {},
 			getFlag: (key: string) =>
-				key === "music-artwork" ? extras.artworkMode : undefined,
+				key === "music-artwork"
+					? extras.artworkMode === undefined
+						? "catalog"
+						: extras.artworkMode
+					: undefined,
 			registerShortcut: (_key: unknown, shortcut: any) =>
 				shortcuts.push(shortcut),
 			registerCommand: (name: string, command: any) => {
@@ -991,8 +995,10 @@ test("provider failure falls back to catalog art and paints ready presentation",
 	client.artworkResult = async () => {
 		throw new Error("PROVIDER_FAILURE");
 	};
+	const requests: string[] = [];
 	const dock = setup(async () => client, {
 		fetch: async (input) => {
+			requests.push(String(input));
 			const href = String(input);
 			if (href.includes("itunes.apple.com/search")) {
 				return new Response(
@@ -1026,6 +1032,7 @@ test("provider failure falls back to catalog art and paints ready presentation",
 	expect(rendered).not.toContain("no artwork");
 	expect(rendered).not.toContain("loading art");
 	expect(rendered).toContain("Song");
+	expect(requests).toHaveLength(2);
 	// Catalog metadata never replaces daemon-owned playback duration.
 	expect(rendered).toContain("/ 0:00");
 	await dock.shutdown();
@@ -1508,7 +1515,7 @@ test.skipIf(process.platform === "win32")(
 	15_000,
 );
 
-test.each(["off", "native", "catalog", "typo"])(
+test.each(["off", "native", "catalog", "typo", null])(
 	"%s artwork respects the request policy after refresh and track replacement",
 	async (mode) => {
 		const client = new FakeClient();

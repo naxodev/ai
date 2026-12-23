@@ -61,28 +61,41 @@ test("SidebarPlayer reserves artwork space while a cover loads", async () => {
   }
 })
 
-test("SidebarPlayer mounts its artwork placeholder without a track", async () => {
-  const state = { loading: false, error: null, player: emptyPlayer() }
-  const app = await testRender(
-    () => (
-      <SidebarPlayer
-        context={{ theme } as any}
-        state={state}
-        onPlayPause={() => {}}
-        onNext={() => {}}
-        onPrev={() => {}}
-        onSeek={() => {}}
-      />
-    ),
-    { width: 40, height: 30 },
-  )
-
-  try {
-    const frame = await app.waitForFrame((value) =>
-      value.includes("Nothing playing"),
+test.each([true, false])(
+  "the idle sidebar reserves artwork rows only if enabled (disabled=%s)",
+  async (artworkDisabled) => {
+    const state = {
+      loading: false,
+      error: null,
+      player: emptyPlayer(),
+      artworkDisabled,
+    }
+    const app = await testRender(
+      () => (
+        <SidebarPlayer
+          context={{ theme } as any}
+          state={state}
+          onPlayPause={() => {}}
+          onNext={() => {}}
+          onPrev={() => {}}
+          onSeek={() => {}}
+        />
+      ),
+      { width: 40, height: 30 },
     )
-    expect(frame).not.toContain("Artwork unavailable")
-  } finally {
-    app.renderer.destroy()
-  }
-})
+
+    try {
+      const frame = await app.waitForFrame((value) =>
+        value.includes("Nothing playing"),
+      )
+      expect(frame).not.toContain("Artwork unavailable")
+      const row = frame
+        .split("\n")
+        .findIndex((line) => line.includes("Nothing playing"))
+      if (artworkDisabled) expect(row).toBeLessThan(4)
+      else expect(row).toBeGreaterThanOrEqual(12)
+    } finally {
+      app.renderer.destroy()
+    }
+  },
+)

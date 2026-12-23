@@ -747,8 +747,9 @@ export function createMusicDock(
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.mode !== "tui" || !ctx.hasUI) return;
 		await shutdown(currentSession);
+		const flag = pi.getFlag?.("music-artwork");
 		const choice =
-			pi.getFlag?.("music-artwork") ?? process.env.NAXODEV_MUSIC_ARTWORK;
+			flag === undefined ? process.env.NAXODEV_MUSIC_ARTWORK : flag;
 		// A typo should never opt the user into external catalog queries.
 		const artworkMode =
 			choice === undefined || choice === "catalog"

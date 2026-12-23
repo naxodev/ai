@@ -219,12 +219,13 @@ test("disposing an old controller preserves a newer controller's loading state",
   newController.dispose()
 })
 
-test.each(["off", "native", "catalog", "unknown"])(
+test.each(["off", "native", "catalog", "unknown", null])(
   "OpenCode forwards the %s artwork setting without sharing state across modes",
   async (artwork) => {
     const host = context()
     const backend = client("mode-" + artwork)
     const keys: string[] = []
+    let requests = 0
     const controller = createController(
       {
         ...host.context,
@@ -241,7 +242,10 @@ test.each(["off", "native", "catalog", "unknown"])(
           createSessionSystemMedia({
             ...settings,
             createClient: async () => backend.value,
-            fetch: async () => Response.json({ results: [] }),
+            fetch: async () => {
+              requests++
+              return Response.json({ results: [] })
+            },
           }),
       },
     )
@@ -251,6 +255,9 @@ test.each(["off", "native", "catalog", "unknown"])(
       expect(controller.session.player?.track?.artwork_disabled ?? false).toBe(
         artwork === "off",
       )
+      if (artwork === "off")
+        expect(controller.session).toMatchObject({ artworkDisabled: true })
+      if (artwork !== "catalog") expect(requests).toBe(0)
       if (artwork !== "catalog")
         expect(keys[0]).toEndWith(artwork === "off" ? ".off" : ".native")
     } finally {

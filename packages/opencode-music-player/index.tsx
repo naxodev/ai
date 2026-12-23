@@ -77,8 +77,9 @@ export function createController(
   context: Context,
   dependencies: ControllerDependencies = controllerDependencies,
 ): Controller {
+  const configured = context.options?.artwork
   const mode = artworkMode(
-    context.options?.artwork ?? process.env.NAXODEV_MUSIC_ARTWORK,
+    configured === undefined ? process.env.NAXODEV_MUSIC_ARTWORK : configured,
   )
   const [session, setSessionStore] = context.storage.memory<SessionStore>(
     mode === "catalog"
@@ -93,6 +94,11 @@ export function createController(
       },
     },
   )
+  // Artwork space is a session preference even before the first track arrives.
+  if (mode === "off" && !session.artworkDisabled)
+    setSessionStore((draft) => {
+      draft.artworkDisabled = true
+    })
   const sessionListeners = new Set<(session: SessionStore) => void>()
   const setSession = (update: (draft: SessionStore) => void) => {
     setSessionStore(update)
