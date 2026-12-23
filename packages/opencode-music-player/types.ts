@@ -1,5 +1,6 @@
 import type {
   PlayerState as CorePlayerState,
+  SeekObservation,
   Track as CoreTrack,
 } from "@naxodev/music-core"
 import {
@@ -79,7 +80,8 @@ export type SessionMedia = {
   pause: () => Promise<unknown>
   next: () => Promise<unknown>
   previous: () => Promise<unknown>
-  seek: (positionMs: number) => Promise<unknown>
+  seekObservation?: () => SeekObservation | undefined
+  seek: (positionMs: number, observation?: SeekObservation) => Promise<unknown>
   subscribe: (listener: SessionMediaListener) => SessionMediaDisposer
   subscribePresentation: (
     listener: ArtworkPresentationListener,

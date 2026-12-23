@@ -80,6 +80,7 @@ export {
 export type {
   MusicSessionClient,
   MusicSessionClientOptions,
+  SeekObservation,
   MusicSessionConnectionLifecycle,
   ReconnectingMusicSessionClient,
   ReconnectingMusicSessionClientOptions,

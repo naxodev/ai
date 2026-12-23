@@ -582,7 +582,19 @@ export function createSessionSystemMedia(
     pause: () => transport("pause"),
     next: () => transport("next"),
     previous: () => transport("previous"),
-    async seek(positionMs) {
+    seekObservation() {
+      if (
+        disposed ||
+        latestConnection?.type !== "connected" ||
+        !latest?.state.track
+      )
+        return
+      return {
+        daemonInstanceId: latest.daemonInstanceId,
+        revision: latest.revision,
+      }
+    },
+    async seek(positionMs, observation) {
       // Bind the seek to the current client revision before any async handoff.
       // A retained view while reconnecting cannot authorize a new seek.
       if (
@@ -592,7 +604,12 @@ export function createSessionSystemMedia(
         !latest?.state.track
       )
         return
-      await client.seek(positionMs)
+      if (
+        observation &&
+        observation.daemonInstanceId !== latest.daemonInstanceId
+      )
+        return
+      await client.seek(positionMs, observation)
     },
     subscribe(listener) {
       if (disposed) return () => {}

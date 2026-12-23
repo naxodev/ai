@@ -859,3 +859,112 @@ test("details learned after queuing a seek prevent a later conflicting recording
   expect(view.session.loading).toBeFalse()
   view.controller.dispose()
 })
+
+test.skipIf(process.platform === "win32")(
+  "a blocked writer cannot retarget a queued click when idle and replay coalesce",
+  async () => {
+    const root = await mkdtemp("/tmp/music-replay-")
+    const runtime = resolveMusicSessionRuntimePaths({ root })
+    const provider = createFakeProvider(player("A"))
+    const blocked = deferred<void>(),
+      started = deferred<void>(),
+      coalesced = deferred<void>()
+    let hold = false
+    let firstConnection = true
+    let resume = () => {}
+    const original = provider.transport.bind(provider)
+    provider.transport = async (action, position) => {
+      if (action === "seek") started.resolve()
+      return original(action, position)
+    }
+    const server = await startMusicSessionServer({ runtime }, provider, {
+      onJoinCommitted(socket) {
+        if (!firstConnection) return
+        firstConnection = false
+        const send = socket.write.bind(socket)
+        // Accept the current frame but hold the next one until the simulated drain.
+        socket.write = ((frame: Buffer) => {
+          const accepted = send(frame)
+          if (!hold) return accepted
+          hold = false
+          resume = () => {
+            socket.emit("drain")
+          }
+          return false
+        }) as typeof socket.write
+      },
+      onWriterBlocked() {
+        blocked.resolve()
+      },
+      onStateCoalesced() {
+        coalesced.resolve()
+      },
+    })
+    let view: ReturnType<typeof harness> | undefined
+    let observer: ReconnectingMusicSessionClient | undefined
+    try {
+      const client = await createReconnectingMusicSessionClient({
+        runtime,
+        clientId: "paused-reader",
+        hostKind: "opencode",
+        launcher: async () => {
+          throw Error("fixture server is running")
+        },
+      })
+      view = harness(client)
+      observer = await createReconnectingMusicSessionClient({
+        runtime,
+        clientId: "healthy-reader",
+        hostKind: "test",
+        launcher: async () => {
+          throw Error("fixture server is running")
+        },
+      })
+      await flush()
+      expect(view.session.player?.track?.id).toBe("A")
+      provider.blockTransport()
+      const first = view.controller.seek(1000)
+      await started.promise
+      const old = view.controller.seek(120_000)
+      hold = true
+      const emit = (name: string, fetched_at: number) => {
+        provider.state = { ...player(name), fetched_at }
+        provider.emit({ type: "snapshot", state: provider.state })
+      }
+      emit("A", 51)
+      await blocked.promise
+      const visible: number[] = []
+      const replay = deferred<void>()
+      const unsubscribe = client.subscribeState(({ state }) => {
+        visible.push(state.fetched_at)
+        if (state.fetched_at === 53) replay.resolve()
+      })
+      const idle = deferred<void>()
+      observer.subscribeState(({ state }) => {
+        if (state.fetched_at === 52) idle.resolve()
+      })
+      emit("idle", 52)
+      await idle.promise
+      emit("A", 53)
+      await coalesced.promise
+      resume()
+      await replay.promise
+      unsubscribe()
+      expect(visible).not.toContain(52)
+      provider.releaseTransport()
+      await Promise.all([first, old])
+      expect(provider.calls).toEqual(["seek"])
+      expect(view.session.loading).toBeFalse()
+      await view.controller.seek(2000)
+      expect(provider.calls).toEqual(["seek", "seek"])
+    } finally {
+      resume()
+      provider.releaseTransport()
+      view?.controller.dispose()
+      await observer?.dispose()
+      await server.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  12_000,
+)

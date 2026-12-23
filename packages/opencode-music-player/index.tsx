@@ -2,6 +2,7 @@
 import {
   sameTrackIdentity,
   retainTrackIdentity,
+  type SeekObservation,
   resolveArtworkMode,
 } from "@naxodev/music-core"
 import { Plugin } from "@opencode/plugin/tui"
@@ -26,6 +27,7 @@ type Context = Plugin.Context
 type SessionStore = UiState & { loadingOwners?: string[] }
 type SeekIntent = {
   readonly track: Track
+  observation: SeekObservation | undefined
   positionMs: number
   resolves: Array<() => void>
 }
@@ -222,7 +224,7 @@ export function createController(
     activeSeek = intent
     // runCommand owns transport errors and disposal settles queued callers.
     runCommand(
-      () => media.seek(intent.positionMs),
+      () => media.seek(intent.positionMs, intent.observation),
       () => {
         if (activeSeek !== intent) return
         activeSeek = null
@@ -287,14 +289,18 @@ export function createController(
     )
     const track = session.player?.track
     if (!track || target === null || !isActive()) return Promise.resolve()
+    const observation = media.seekObservation?.()
+    if (media.seekObservation && !observation) return Promise.resolve()
     return new Promise<void>((resolve) => {
       if (activeSeek) {
         if (latestSeek) {
           latestSeek.positionMs = target
+          latestSeek.observation = observation
           latestSeek.resolves.push(resolve)
         } else {
           latestSeek = {
             track: { ...track, artwork: null },
+            observation,
             positionMs: target,
             resolves: [resolve],
           }
@@ -303,6 +309,7 @@ export function createController(
       }
       runSeek({
         track: { ...track, artwork: null },
+        observation,
         positionMs: target,
         resolves: [resolve],
       })

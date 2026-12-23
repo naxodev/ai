@@ -2555,6 +2555,12 @@ test("a seek sent on the same socket behind a blocked skip cannot apply to its r
     await next
     expect(await queued).toBe("INVALID_SEEK")
     expect(provider.calls).toEqual(["next"])
+    await expect(
+      pi.seek(1000, {
+        daemonInstanceId: "previous-owner",
+        revision: pi.state!.revision,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SEEK" })
     await pi.seek(2_000)
     expect(provider.calls).toEqual(["next", "seek"])
   } finally {
