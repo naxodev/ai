@@ -438,6 +438,39 @@ test("native success avoids the catalog entirely", async () => {
 	expect(catalogHits).toBe(0);
 });
 
+test.each([true, false])(
+	"an id-less nowplaying-cli track can use only the permitted catalog fallback (%s)",
+	async (catalog) => {
+		const identity = trackArtworkIdentity({
+			id: "",
+			uri: "system:now:Video%20Club",
+			name: target.title,
+			artists: target.artist,
+			album: target.album,
+			duration_ms: target.duration_ms,
+		});
+		let native = 0;
+		let requests = 0;
+		const result = await resolveArtworkPresentation({
+			identity,
+			catalog,
+			signal: new AbortController().signal,
+			loadNative: async () => {
+				native++;
+				return { type: "stale" };
+			},
+			fetch: async (url) => {
+				requests++;
+				return String(url).includes("itunes.apple.com")
+					? Response.json({ results: [exactHit()] })
+					: new Response(PNG_1X1_BYTES);
+			},
+		});
+		expect(native).toBe(0);
+		expect(requests).toBe(catalog ? 2 : 0);
+		expect(result.kind).toBe(catalog ? "ready" : "unavailable");
+	},
+);
 test("stale native artwork does not query the catalog", async () => {
 	// Why: stale means the daemon rejected an obsolete identity. A fallback fetch
 	// would spend network work for a track that is no longer authoritative.
