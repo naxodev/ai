@@ -51,6 +51,10 @@ export function planPath(root = cwd(), runId?: string): string {
   return path.join(artifactsDir(root, runId), "plan.md")
 }
 
+export function approvedPlanPath(root = cwd(), runId?: string): string {
+  return path.join(artifactsDir(root, runId), "approved-plan.md")
+}
+
 export function planReviewPath(
   round: number,
   root = cwd(),

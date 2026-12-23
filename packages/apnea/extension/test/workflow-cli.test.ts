@@ -390,6 +390,63 @@ test("a legacy plan review without its digest cannot approve a rewritten plan", 
   expect((await f.ok("wait")).data?.step).toBe("phase_packaging")
 }, 30_000)
 
+test("a draft edit cannot silently change the scope after plan approval", async () => {
+  const f = fixture()
+  await f.ok("start", "Pin plan")
+  const accepted =
+    "---\nstatus: done\nphase_count: 1\n---\nOne approved change."
+  const draft = await f.complete("plan", accepted)
+  await f.complete("plan_review", approved)
+  f.write(
+    draft,
+    accepted.replace("count: 1", "count: 2") + "\nAdd unapproved work",
+  )
+  const sent = await f.ok("dispatch", "phase_package")
+  const pinned = draft.replace("/plan.md", "/approved-plan.md")
+  expect(f.read(String(sent.data?.task))).toContain(pinned)
+  expect(f.read(pinned)).toBe(accepted)
+  f.write(String(sent.data?.artifact), pkg())
+  await f.ok("wait")
+  f.write(pinned, accepted + "\nEdited snapshot.")
+  expect(await f.call("dispatch", "code")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("approved plan"),
+  })
+}, 30_000)
+test("plan review redelivery after a product edit never reuses the old writer's path", async () => {
+  const f = fixture()
+  await f.ok("start", "Fresh attempt")
+  await f.complete("plan", done + "Approved scope.")
+  const original = await f.dispatch("plan_review")
+  f.write("changed.txt", "new work")
+  const replacement = await f.ok("dispatch", "plan_review", "--redeliver")
+  expect(replacement.data?.artifact).not.toBe(original)
+}, 30_000)
+test("a rejection for a different phase package cannot consume the review allowance", async () => {
+  const f = fixture()
+  await f.ok("start", "Preserve rejected evidence")
+  await f.complete("plan", done + "Build feature")
+  await f.complete("plan_review", approved)
+  const file = await f.complete("phase_package", pkg())
+  f.write("greeting.txt", "hello")
+  await f.complete("code", done + "Wrote greeting")
+  const review = await f.dispatch("code_review")
+  f.write(file, pkg("true"))
+  f.write(
+    review,
+    "---\nstatus: done\nverdict: CHANGES_REQUIRED\n---\nChange behavior.",
+  )
+  expect(await f.call("wait")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("--redeliver"),
+  })
+  expect(f.fresh("resume").data?.state).toMatchObject({
+    step: "code_review",
+    required_rework: null,
+    invalidated_review: "code_review",
+  })
+}, 30_000)
+
 test("one recommendation drives two phases through both rework paths and a restart", async () => {
   const f = fixture()
   f.identify()

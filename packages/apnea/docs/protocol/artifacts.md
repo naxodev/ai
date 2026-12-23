@@ -10,7 +10,8 @@
     tasks/
       <dispatch-id>.md           # human/agent-readable task payload
     artifacts/
-      plan.md                    # or plan-round-N.md on plan rework
+      plan.md                    # current draft
+      approved-plan.md           # exact plan accepted by the reviewer
       plan-review/
         round-1.md
       phase-01/
@@ -51,7 +52,7 @@ Required on every role-produced artifact:
 | -------- | ----------------------- |
 | `status` | `done` (v1; no partial) |
 
-Plans can include `phase_count`, a positive integer. Apnea uses the latest accepted plan to recommend `apnea commit --done` for the last phase. With no count, it asks which commit to run. Resuming a prepared commit always reuses its saved decision.
+Plans can include `phase_count`, a positive integer. Apnea copies the reviewed bytes into `approved-plan.md`. Downstream tasks use this snapshot and verify its digest before dispatch. Apnea uses the accepted count to recommend `apnea commit --done` for the last phase. With no count, it asks which commit to run. Resuming a prepared commit always reuses its saved decision.
 
 Review artifacts also require:
 

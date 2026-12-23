@@ -11,6 +11,7 @@ import { artifactFingerprint, parseFrontMatter } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly } from "../domain/herdr.ts"
 import {
   abs,
+  approvedPlanPath,
   packageRoot,
   phaseDir,
   planPath,
@@ -456,7 +457,29 @@ export const dispatchWorkflow = (
     }
 
     const roundDir = phaseDir(state.phase_index, round, root, state.run_id)
-    const plan = rel(planPath(root, state.run_id), root)
+    const draftPlan = rel(planPath(root, state.run_id), root)
+    let plan = draftPlan
+    if (
+      params.kind !== "plan" &&
+      params.kind !== "plan_review" &&
+      state.plan_review_input
+    ) {
+      const approved = approvedPlanPath(root, state.run_id)
+      if (
+        !(yield* fs.projectPathExists(root, approved)) ||
+        artifactFingerprint(
+          draftPlan,
+          yield* fs.readProjectFile(root, approved),
+        ) !== state.plan_review_input.digest
+      )
+        return yield* new GateRefused({
+          gate: "approved_plan",
+          message:
+            "Restore the approved plan snapshot before dispatching. Start a new run to change scope.",
+          details: { artifact: rel(approved, root) },
+        })
+      plan = rel(approved, root)
+    }
     const pkg =
       state.current_phase_package ??
       rel(
@@ -612,6 +635,14 @@ export const dispatchWorkflow = (
     const profileFingerprint =
       "sha256:" + createHash("sha256").update(profileIdentity).digest("hex")
 
+    // Apply the untracked-file limit before creating an isolated Git index.
+    if (role === "reviewer") {
+      state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
+        root,
+        state.vcs,
+      )
+    }
+
     if (params.kind === "plan_review") {
       const file = abs(plan, root)
       if (yield* fs.projectPathExists(root, file)) {
@@ -632,7 +663,9 @@ export const dispatchWorkflow = (
         const fresh =
           redeliver &&
           (state.invalidated_review === "plan_review" ||
-            previous?.digest !== digest)
+            previous?.digest !== digest ||
+            stateBeforeDispatch.reviewer_tree_fingerprint !==
+              state.reviewer_tree_fingerprint)
         const attempt = fresh
           ? randomUUID()
           : redeliver
@@ -651,14 +684,6 @@ export const dispatchWorkflow = (
           message: "Restore the plan before requesting review.",
         })
       }
-    }
-
-    // Apply the untracked-file limit before creating an isolated Git index.
-    if (role === "reviewer") {
-      state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
-        root,
-        state.vcs,
-      )
     }
 
     if (params.kind === "code_review") {
@@ -683,6 +708,8 @@ export const dispatchWorkflow = (
         redeliver &&
         (state.invalidated_review === "code_review" ||
           !prior ||
+          stateBeforeDispatch.reviewer_tree_fingerprint !==
+            state.reviewer_tree_fingerprint ||
           prior.change !== change ||
           prior.phase_package !== packageDigest)
       ) {

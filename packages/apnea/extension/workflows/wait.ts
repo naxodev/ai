@@ -10,7 +10,7 @@ import {
   parseFrontMatter,
 } from "../domain/frontmatter.ts"
 import { looksLikeShellOnly, shellJoin } from "../domain/herdr.ts"
-import { abs, rel, planPath } from "../domain/paths.ts"
+import { abs, rel, planPath, approvedPlanPath } from "../domain/paths.ts"
 import { guidedResult } from "./next.ts"
 import {
   toolAllowed,
@@ -409,14 +409,21 @@ export const waitWorkflow = (
           )
         if (kind === "plan_review" && state.plan_review_input) {
           const file = planPath(root, state.run_id)
+          const text = (yield* fs.projectPathExists(root, file))
+            ? yield* fs.readProjectFile(root, file)
+            : null
           if (
-            !(yield* fs.projectPathExists(root, file)) ||
-            artifactFingerprint(
-              rel(file, root),
-              yield* fs.readProjectFile(root, file),
-            ) !== state.plan_review_input.digest
+            text === null ||
+            artifactFingerprint(rel(file, root), text) !==
+              state.plan_review_input.digest
           )
             return yield* invalidateReview("The plan changed during review.")
+          if (fm.verdict === "APPROVED")
+            yield* fs.writeProjectFile(
+              root,
+              approvedPlanPath(root, state.run_id),
+              text,
+            )
         }
 
         let { next, rework } = completion
@@ -427,7 +434,7 @@ export const waitWorkflow = (
           state.current_phase_package = pendingArtifact
         }
         if (kind === "code_review") {
-          if (state.review_inputs && completion.next === "committing") {
+          if (state.review_inputs) {
             const pkg = state.current_phase_package
             const checked = yield* withinBudget(
               vcsSvc.reviewFingerprint(root, state.vcs),
@@ -445,8 +452,10 @@ export const waitWorkflow = (
               return yield* invalidateReview(
                 "The phase package or base changed during review.",
               )
-            state.review_inputs.verdict = fm.fingerprint
-          } else delete state.review_inputs
+            if (completion.next === "committing")
+              state.review_inputs.verdict = fm.fingerprint
+            else delete state.review_inputs
+          }
           state.current_code_review = pendingArtifact
         }
         const verdict = asVerdict(fm.verdict)
