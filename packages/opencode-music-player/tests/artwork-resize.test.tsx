@@ -180,6 +180,8 @@ test("resize waits for new pixel metrics and restores even an unchanged slot", a
     expect(writes.some((value) => value.includes("a=d,d=I"))).toBeFalse()
     expect(writes.some((value) => /a=[Tp],/.test(value))).toBeFalse()
     resolution = { width: 800, height: 700 }
+    // OpenTUI schedules a frame when the terminal replies with new pixel metrics.
+    app.renderer.requestRender()
     await app.waitFor(() => writes.some((value) => value.includes("a=p")))
     expect(writes.find((value) => value.includes("a=p"))).toContain(
       "\x1b[6;41H",

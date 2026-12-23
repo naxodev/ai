@@ -29,6 +29,7 @@ for (const [description, writeOut] of [
           get(target, property) {
             if (property === "capabilities") return { kitty_graphics: true }
             if (property === "resolution") return { width: 400, height: 400 }
+            if (property === "nativeSession") return undefined
             if (property === "writeOut") return writeOut
             const value: unknown = Reflect.get(target, property)
             return typeof value === "function" ? value.bind(target) : value

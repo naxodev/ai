@@ -12,7 +12,6 @@ for (let index = 0; index < png.data.length; index++) {
 const pngBase64 = PNG.sync.write(png).toString("base64")
 
 const renderer = await createCliRenderer({
-  useThread: true,
   width: 140,
   height: 70,
   consoleMode: "disabled",
@@ -24,14 +23,11 @@ const renderer = await createCliRenderer({
 try {
   await renderer.idle()
   await Bun.sleep(100)
-  const native = renderer as any
-  native.lib.render(native.rendererPtr, true)
-  await Bun.sleep(100)
-
-  for (let iteration = 0; iteration < count; iteration++) {
+  let iteration = 0
+  renderer.addPostProcessFn((buffer) => {
     for (let y = 0; y < 70; y++) {
       for (let x = 0; x < 140; x++) {
-        renderer.nextRenderBuffer.setCell(
+        buffer.setCell(
           x,
           y,
           "R",
@@ -40,7 +36,9 @@ try {
         )
       }
     }
-    native.lib.render(native.rendererPtr, true)
+  })
+  for (; iteration < count; iteration++) {
+    renderer.requestRender()
     await renderer.idle()
     if (
       !writeGraphics(renderer, kittyDisplayPng(pngBase64, 42, 110, 24, 24, 0))

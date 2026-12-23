@@ -43,7 +43,7 @@ test("security overrides remove all affected serializer and TOML resolutions", a
     )
   }
   expect(resolutions.filter((value) => value.startsWith("solid-js@"))).toEqual([
-    "solid-js@1.9.15",
+    "solid-js@1.9.17",
   ])
 })
 

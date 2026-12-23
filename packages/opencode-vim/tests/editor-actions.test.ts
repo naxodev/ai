@@ -1,6 +1,11 @@
 import { runImplementation } from "./parity-harness.ts"
 import { describe, expect, test } from "bun:test"
-import { EditBufferRenderable, TextareaRenderable } from "@opentui/core"
+import {
+  EditBufferRenderable,
+  TextareaRenderable,
+  type CliRenderer,
+  type RenderContext,
+} from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { createClipboardWriter } from "../clipboard.ts"
 import {
@@ -16,6 +21,12 @@ import {
   type VimEditor,
 } from "../editor-actions.ts"
 import { createVimState, transition } from "../engine.ts"
+
+// OpenTUI 0.9.18 declares the two optional selection colors on RenderContext,
+// but exposes them as getters returning undefined on its CliRenderer.
+function editorContext(renderer: CliRenderer): RenderContext {
+  return renderer as RenderContext
+}
 
 class FakeEditor implements VimEditor {
   cursorOffset = 0
@@ -240,7 +251,7 @@ describe("editor action adapter", () => {
         width: 40,
         height: 3,
       })
-      const editor = new TextareaRenderable(renderer, {
+      const editor = new TextareaRenderable(editorContext(renderer), {
         id: "exclusive-motion",
         initialValue: "one two three",
       })
@@ -287,7 +298,7 @@ describe("editor action adapter", () => {
         width: 40,
         height: 3,
       })
-      const editor = new TextareaRenderable(renderer, {
+      const editor = new TextareaRenderable(editorContext(renderer), {
         id: "exclusive-unicode",
         initialValue: `a${grapheme}b`,
       })
@@ -318,7 +329,7 @@ describe("editor action adapter", () => {
 
   test("reloading visual mode restores a selection that survives the next host reconciliation", async () => {
     const { renderer } = await createTestRenderer({ width: 20, height: 3 })
-    const editor = new TextareaRenderable(renderer, {
+    const editor = new TextareaRenderable(editorContext(renderer), {
       id: "reload-editor",
       initialValue: "abc",
     })
@@ -343,7 +354,7 @@ describe("editor action adapter", () => {
     "change-%s keeps its selected text until the edit commits",
     async (key, remaining, removed) => {
       const { renderer } = await createTestRenderer({ width: 20, height: 3 })
-      const editor = new TextareaRenderable(renderer, {
+      const editor = new TextareaRenderable(editorContext(renderer), {
         id: "change-editor",
         initialValue: "one two",
       })
@@ -370,7 +381,7 @@ describe("editor action adapter", () => {
 
   test("deletes a complete emoji selected through the pinned EditBufferRenderable", async () => {
     const { renderer } = await createTestRenderer({ width: 20, height: 3 })
-    const editor = new TextareaRenderable(renderer, {
+    const editor = new TextareaRenderable(editorContext(renderer), {
       id: "emoji-editor",
       initialValue: "a😀b",
     })

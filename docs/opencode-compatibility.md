@@ -2,14 +2,17 @@
 
 Both OpenCode plugins share one exact supported host set in [scripts/opencode-compatibility.json](../scripts/opencode-compatibility.json).
 
-- `@opencode/cli`, `@opencode/plugin`, and `@opencode/theme`: `2.0.30`.
-- `@opentui/core` and `@opentui/solid`: `0.5.17`.
-- `solid-js`: `1.9.15`.
-- Music-core and the host's `effect`: `4.0.1`.
+- `@opencode/cli`, `@opencode/plugin`, and `@opencode/theme` use `2.6.7`.
+- `@opentui/core` and `@opentui/solid` use `0.9.18`.
+- The host supplies `solid-js` `1.9.17` and `effect` `4.1.0`. Music-core uses that Effect version.
 
-The [stable CLI source catalog](https://github.com/anomalyco/opencode/blob/v2.0.30/package.json) selects these OpenTUI, Solid, and Effect versions. OpenTUI Solid still declares a `solid-js` peer of `1.9.12`; the host uses `1.9.15`. Bun reports that metadata mismatch. Type-checks and packed real-host smokes establish support for the exact host combination, not a wider range.
+The [stable CLI source catalog](https://github.com/anomalyco/opencode/blob/v2.6.7/package.json) selects these versions. Type checks and installed host tests cover this exact combination.
 
 `bun run compatibility:check` checks both plugin manifests, music-core's Effect dependency, their lockfile workspace entries, and all coupled host lockfile resolutions. It rejects mixed versions and ranges before packing or launching a host. Policy tests prove that a renderer-only update, a mismatched host, and an incompatible music-core Effect pin fail. Both package smokes use the same host manifest and verify the installed executable's version. Dependabot groups OpenCode, OpenTUI, and Solid updates outside the development-only group. A grouped proposal still requires updating the compatibility contract and passing the full gates.
+
+## OpenCode 2.6.7 host update
+
+OpenTUI now sends terminal output through a native session. A full queue can reject a transaction without taking any bytes. Keep the text fallback until the renderer accepts a complete transfer. The host smoke records accepted native writes. Use music-player 0.9.0 and Vim 0.7.0 if you stay on OpenCode 2.0.30.
 
 ## OpenCode 2.0.30 host update
 
