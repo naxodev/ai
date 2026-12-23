@@ -75,7 +75,9 @@ jobs:
 
       - name: Test affected Windows packages
         if: matrix.os == 'windows-latest'
-        run: bunx nx affected -t test --exclude=apnea
+        timeout-minutes: 5
+        # Preserve the last test name if a native process stops responding.
+        run: bunx nx affected -t test --exclude=apnea --output-style=stream
 
       - name: Verify native Windows clipboard lifecycle
         if: matrix.os == 'windows-latest'
