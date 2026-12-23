@@ -2,6 +2,12 @@ import compatibility from "./opencode-compatibility.json"
 
 export { compatibility }
 
+/** Hosted runners may style the name and version even with piped output. */
+export function matchesOpenCodeVersion(output: string) {
+  const plain = output.replace(/\x1b\[[0-9;]*m/g, "").trim()
+  return plain === `${compatibility.host.binary} v${compatibility.host.version}`
+}
+
 export const hostDependencies = {
   ...compatibility.peerDependencies,
   "@opencode/plugin": compatibility.devDependencies["@opencode/plugin"],

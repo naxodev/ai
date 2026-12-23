@@ -11,6 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import {
   checkOpenCodeCompatibility,
+  matchesOpenCodeVersion,
   compatibility,
   hostDependencies,
 } from "../../../scripts/opencode-compatibility.ts"
@@ -137,10 +138,10 @@ try {
   })
   if (
     !openCodeVersion.success ||
-    openCodeVersion.stdout.toString().trim() !== expectedOpenCode
+    !matchesOpenCodeVersion(openCodeVersion.stdout.toString())
   )
     throw new Error(
-      `temporary OpenCode install must provide ${expectedOpenCode}`,
+      `temporary OpenCode install must provide ${expectedOpenCode}, received ${JSON.stringify(openCodeVersion.stdout.toString())}`,
     )
 
   for (const name of Object.keys(hostDependencies)) {

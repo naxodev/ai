@@ -13,6 +13,7 @@ import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   checkOpenCodeCompatibility,
+  matchesOpenCodeVersion,
   compatibility,
   hostDependencies,
 } from "../../../scripts/opencode-compatibility.ts"
@@ -174,7 +175,7 @@ try {
     stdout: "pipe",
     stderr: "pipe",
   })
-  if (!version.success || version.stdout.toString().trim() !== expectedOpenCode)
+  if (!version.success || !matchesOpenCodeVersion(version.stdout.toString()))
     throw new Error(
       `installed OpenCode binary did not report ${expectedOpenCode} at ${openCodeBinary}: ${output(version)}`,
     )
