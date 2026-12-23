@@ -7,6 +7,7 @@ export type Clock = {
 
 export type SampleSyncInput = {
   key: string
+  album?: string
   reported_ms: number
   reported?: boolean
   duration_ms: number
@@ -114,9 +115,14 @@ function enrichTrackKey(current: string, sample: string): string {
 }
 
 /** Create an independent playback clock for one backend or test fixture. */
-export function createPlaybackClock(): PlaybackClock {
+export function createPlaybackClock(): PlaybackClock & {
+  readonly recordingVersion: number
+} {
   let clock: Clock | null = null
   let clockDurationMs = 0
+  let album = ""
+  let lastProviderId = ""
+  let recordingVersion = 0
 
   const freezeClock = (now: number) => {
     if (!clock) return
@@ -125,7 +131,13 @@ export function createPlaybackClock(): PlaybackClock {
   }
 
   return {
+    get recordingVersion() {
+      return recordingVersion
+    },
     reset() {
+      recordingVersion++
+      album = ""
+      lastProviderId = ""
       clock = null
       clockDurationMs = 0
     },
@@ -162,7 +174,8 @@ export function createPlaybackClock(): PlaybackClock {
       const { key, reported_ms, duration_ms, now } = opts
       const hasReported = opts.reported ?? reported_ms > 0
       const matchesClock = clock
-        ? sameTrackKeyIdentity(
+        ? (!album || !opts.album || album === opts.album) &&
+          sameTrackKeyIdentity(
             clock.trackKey,
             key,
             clockDurationMs,
@@ -171,6 +184,14 @@ export function createPlaybackClock(): PlaybackClock {
           )
         : false
 
+      // A volatile id can preserve elapsed time while invalidating an outstanding
+      // absolute seek. Never carry the old seek across that ambiguity.
+      const parts = key.split("\0")
+      const id = parts.length === 3 ? parts[0]! : ""
+      if (!matchesClock || (lastProviderId && id && id !== lastProviderId))
+        recordingVersion++
+      album = opts.album || (matchesClock ? album : "")
+      lastProviderId = id || (matchesClock ? lastProviderId : "")
       let isPlaying: boolean
       if (opts.playing === true || opts.playing === false) {
         isPlaying = opts.playing

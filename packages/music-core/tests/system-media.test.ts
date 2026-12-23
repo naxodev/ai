@@ -342,6 +342,64 @@ describe("stream-backed provider sampling", () => {
     })
   }
 
+  for (const change of [
+    "title",
+    "album",
+    "duration",
+    "id",
+    "return",
+    "same",
+  ] as const) {
+    test(`a late seek acknowledgment is scoped to the streamed recording after ${change}`, async () => {
+      let callbacks!: LineStreamCallbacks
+      let finish!: (value: Awaited<ReturnType<typeof run>>) => void
+      const backend = createSystemMediaAdapter({
+        detectBackend: () => "media-control",
+        hasNowPlayingCli: () => false,
+        now: () => 1000,
+        run: () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+        startLineStream: (_, c) => {
+          callbacks = c
+          return () => {}
+        },
+      })
+      const dispose = backend.subscribeAttempt!(() => {})
+      try {
+        callbacks.onLine(dataEnvelope(completePausedPayload))
+        const seeking = backend.seek!(50_000)
+        if (change === "return")
+          callbacks.onLine(
+            dataEnvelope({ ...completePausedPayload, title: "Intervening" }),
+          )
+        callbacks.onLine(
+          dataEnvelope({
+            ...completePausedPayload,
+            elapsedTimeNow: 3,
+            ...(change === "title"
+              ? { title: "Replacement" }
+              : change === "album"
+                ? { album: "Live" }
+                : change === "duration"
+                  ? { duration: 200 }
+                  : change === "id"
+                    ? { contentItemIdentifier: "replacement" }
+                    : {}),
+          }),
+        )
+        finish({ ok: true, out: "" })
+        await seeking
+        expect((await backend.player())?.progress_ms).toBe(
+          change === "same" ? 50_000 : 3_000,
+        )
+      } finally {
+        dispose()
+      }
+    })
+  }
+
   test("transport clock changes survive cached samples and navigation restores polling", async () => {
     let now = 1_000_000
     let callbacks: LineStreamCallbacks | undefined
@@ -921,6 +979,9 @@ describe("one-attempt media-control seam", () => {
             Effect.forkScoped,
           )
 
+          // Forking the second consumer does not mean its subscription is ready.
+          // Drain runnable fibers before publishing to the non-replaying stream.
+          yield* TestClock.adjust(0)
           const source = fake.sources[0]
           if (!source) throw new Error("attempt source was not created")
           source.callbacks.onLine(dataEnvelope(completePausedPayload))
@@ -929,7 +990,10 @@ describe("one-attempt media-control seam", () => {
           expect(fake.sources).toHaveLength(1)
           expect(source.disposed).toBe(0)
         }),
-      ).pipe(Effect.provide(layerFromAttemptAdapter(fake.backend))),
+      ).pipe(
+        Effect.provide(layerFromAttemptAdapter(fake.backend)),
+        Effect.provide(TestClock.layer()),
+      ),
     )
     expect(fake.sources[0]?.disposed).toBe(1)
   })
