@@ -183,6 +183,8 @@ test("coding cannot begin with ambiguous checks and the reviewer sees every sele
   const checks = "~~~sh\nfalse\n~~~\n\n~~~bash\ntest -f greeting.txt\n~~~\n"
   for (const section of [
     "## Verification\n" + checks,
+    "## Verification\n~~~sh\nfalse\n~~~\n## Verify commands\n~~~sh\ntrue\n~~~",
+    "## Verify commands\n- Check\n    ~~~sh\n    false\n    ~~~\n~~~sh\ntrue\n~~~",
     "## Verify commands\n" + checks + "## Verify commands\n" + checks,
   ]) {
     f.write(file, done + section)

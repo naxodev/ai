@@ -19,6 +19,35 @@ describe("extractVerifyBlocks", () => {
       ),
     ).toEqual(["bun run typecheck", "bun test"])
   })
+  test("a mixed or nested check cannot be silently dropped in favor of a passing one", () => {
+    const passing = "## Verify commands\n~~~sh\ntrue\n~~~\n"
+    for (const section of [
+      "## Verification\n~~~bash\nfalse\n~~~\n" + passing,
+      passing + "## Verification commands\n~~~sh\nfalse\n~~~\n",
+      passing + "- Test\n    ~~~sh\n    false\n    ~~~\n",
+      passing + "\t~~~sh\n\tfalse\n\t~~~",
+      passing + "> ~~~bash\n> false\n> ~~~",
+      passing + "- ~~~sh\n  false\n  ~~~",
+    ])
+      expect(extractVerifyBlocks(section, "section")).toEqual([])
+    expect(
+      extractVerifyBlocks("## Verification\n~~~sh\nfalse\n~~~\n" + passing),
+    ).toEqual([{ interpreter: "sh", source: "true\n" }])
+    expect(
+      extractVerifyBlocks(
+        passing + "## Setup\n    ~~~sh\n    false\n    ~~~",
+        "section",
+      ),
+    ).toHaveLength(1)
+    const script = "cat <<'EOF'\n    ```sh\n    false\n    ```\nEOF\n"
+    expect(
+      extractVerifyBlocks(
+        "## Verify commands\n~~~bash\n" + script + "~~~",
+        "section",
+      ),
+    ).toEqual([{ interpreter: "bash", source: script }])
+  })
+
   test("preserves a fenced script exactly", () => {
     const source = `verify_file() {
   local expected="hello world"

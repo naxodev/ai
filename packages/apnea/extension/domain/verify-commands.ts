@@ -38,10 +38,12 @@ function boldHeading(line: string): string | null {
 function scanMarkdown(text: string): {
   fences: FenceRegion[]
   headings: Heading[]
+  unsupportedFences: number[]
   unclosedFence: boolean
 } {
   const fences: FenceRegion[] = []
   const headings: Heading[] = []
+  const unsupportedFences: number[] = []
   let open:
     | {
         marker: "`" | "~"
@@ -86,6 +88,10 @@ function scanMarkdown(text: string): {
           indent: opening[1]!.length,
         }
       } else {
+        // Nested Markdown fences are not executable in this grammar. Record
+        // them outside scripts so heredoc examples remain literal script text.
+        if (/^[\t ]*(?:(?:[-+*>]|\d+[.)])[\t ]*)?(?:`{3,}|~{3,})/.test(line))
+          unsupportedFences.push(offset)
         const atx = atxHeading(line)
         const bold = boldHeading(line)
         if (atx) {
@@ -104,7 +110,12 @@ function scanMarkdown(text: string): {
     offset = next
   }
 
-  return { fences, headings, unclosedFence: open !== undefined }
+  return {
+    fences,
+    headings,
+    unsupportedFences,
+    unclosedFence: open !== undefined,
+  }
 }
 
 function toVerifyBlock(text: string, fence: FenceRegion): VerifyBlock | null {
@@ -164,14 +175,15 @@ function extractLegacyBlocks(text: string): VerifyBlock[] {
  * selection without splitting a script into unrelated command lines.
  */
 export const verifySectionHelp =
-  "Use exactly one ## Verify commands section containing nonempty sh, bash or shell fences. Use ### for check groups and ## for separate examples. Avoid bold dividers between checks."
+  "Use exactly one ## Verify commands section containing nonempty sh, bash or shell fences. Put fences at the left margin. Use ### for check groups and ## for separate examples. Remove competing verification headings and bold dividers."
 
 export function extractVerifyBlocks(
   phasePackageText: string,
   format?: "section",
 ): VerifyBlock[] {
   const text = normalizeVerifySource(phasePackageText)
-  const { fences, headings, unclosedFence } = scanMarkdown(text)
+  const { fences, headings, unsupportedFences, unclosedFence } =
+    scanMarkdown(text)
   if (unclosedFence) return []
   const matches = headings.filter(
     (heading) => heading.text.toLowerCase() === "verify commands",
@@ -180,7 +192,14 @@ export function extractVerifyBlocks(
   const verifyHeading = matches[0]
   if (
     format === "section" &&
-    (matches.length !== 1 || verifyHeading?.rank !== 2)
+    (matches.length !== 1 ||
+      verifyHeading?.rank !== 2 ||
+      headings.some(
+        (h) =>
+          h !== verifyHeading &&
+          (h.rank === null || h.rank <= 2) &&
+          /^(?:verify|verification)(?:\s+commands)?[:]?$/i.test(h.text),
+      ))
   )
     return []
 
@@ -203,6 +222,13 @@ export function extractVerifyBlocks(
         return []
     }
     const sectionEnd = nextHeading?.start ?? text.length
+    if (
+      format === "section" &&
+      unsupportedFences.some(
+        (offset) => offset >= verifyHeading.end && offset < sectionEnd,
+      )
+    )
+      return []
     const sectionFences = fences.filter(
       (fence) => fence.start >= verifyHeading.end && fence.start < sectionEnd,
     )

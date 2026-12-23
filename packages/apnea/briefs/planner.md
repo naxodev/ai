@@ -41,7 +41,7 @@ Only the **current** phase, detailed enough for a weaker coder:
 
 Front-matter: `status: done` only.
 
-Write one level-two heading named `Verify commands`. Put each runnable check in a fenced `sh`, `bash`, or `shell` block. Replace the following example with the project's actual checks. Put setup examples under a separate level-two heading.
+Write one level-two heading named `Verify commands`. Put each runnable check in a fenced `sh`, `bash`, or `shell` block. Start fences at the left margin, outside lists and quotes. Keep all checks under the same heading. Replace the following example with the project's actual checks. Put setup examples under a separate level-two heading.
 
 ````markdown
 ## Verify commands
