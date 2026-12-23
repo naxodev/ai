@@ -61,6 +61,13 @@ export function validateArtifactCompletion(
   const requireVerdict = kind === "plan_review" || kind === "code_review"
   // A writer can finish the header before publishing the actual work.
   if (!fm?.body.trim()) return Result.succeed(null)
+  if (fm.duplicateField)
+    return Result.fail(
+      new ArtifactInvalid({
+        artifact,
+        message: `Write ${fm.duplicateField} only once in the artifact header.`,
+      }),
+    )
   if (
     kind === "phase_package" &&
     fm.status === "done" &&
@@ -122,9 +129,7 @@ export function validateArtifactCompletion(
   const count = kind === "plan" ? fm.phase_count : undefined
   if (
     count !== undefined &&
-    (!/^[1-9]\d*$/.test(count) ||
-      !Number.isSafeInteger(Number(count)) ||
-      fm.raw.match(/^phase_count:/gm)?.length !== 1)
+    (!/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count)))
   )
     return Result.fail(
       new ArtifactInvalid({

@@ -188,6 +188,7 @@ export interface RunState {
 }
 
 export interface FrontMatter {
+  duplicateField?: string
   phase_count?: string
   status?: string
   verdict?: string

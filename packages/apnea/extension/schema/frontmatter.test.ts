@@ -56,3 +56,15 @@ for (const source of [
     expect(Result.isSuccess(result) && result.success?.next).toBe("committing")
   })
 }
+
+for (const kind of ["plan_review", "code_review"] as const) {
+  test(`${kind} refuses a second verdict overriding a requested revision`, () => {
+    const fm = parseFrontMatter(
+      "---\nstatus: done\nverdict: CHANGES_REQUIRED\nverdict: APPROVED\n---\nUnresolved findings.",
+    )
+    const result = validateArtifactCompletion(kind, fm)
+    if (Result.isSuccess(result))
+      throw new Error("a contradictory approval was accepted")
+    expect(result.failure.message).toContain("verdict")
+  })
+}

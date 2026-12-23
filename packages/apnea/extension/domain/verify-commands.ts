@@ -90,7 +90,7 @@ function scanMarkdown(text: string): {
       } else {
         // Nested Markdown fences are not executable in this grammar. Record
         // them outside scripts so heredoc examples remain literal script text.
-        if (/^[\t ]*(?:(?:[-+*>]|\d+[.)])[\t ]*)?(?:`{3,}|~{3,})/.test(line))
+        if (/^[\t ]*(?:(?:[-+*>]|\d+[.)])[\t ]*)*(?:`{3,}|~{3,})/.test(line))
           unsupportedFences.push(offset)
         const atx = atxHeading(line)
         const bold = boldHeading(line)
@@ -218,7 +218,12 @@ export function extractVerifyBlocks(
         headings.find(
           (h) => h.start >= nextHeading.end && h.rank !== null && h.rank <= 2,
         )?.start ?? text.length
-      if (fences.some((f) => f.start >= nextHeading.end && f.start < end))
+      if (
+        fences.some((f) => f.start >= nextHeading.end && f.start < end) ||
+        unsupportedFences.some(
+          (offset) => offset >= nextHeading.end && offset < end,
+        )
+      )
         return []
     }
     const sectionEnd = nextHeading?.start ?? text.length
@@ -232,6 +237,8 @@ export function extractVerifyBlocks(
     const sectionFences = fences.filter(
       (fence) => fence.start >= verifyHeading.end && fence.start < sectionEnd,
     )
+    if (format === "section" && sectionFences.some((f) => f.indent > 0))
+      return []
     const blocks = sectionFences
       .filter(isShellFence)
       .map((fence) => toVerifyBlock(text, fence))

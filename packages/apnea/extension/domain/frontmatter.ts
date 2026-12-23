@@ -9,11 +9,13 @@ export function parseFrontMatter(text: string): FrontMatter | null {
   const raw = m[1] ?? ""
   const body = m[2] ?? ""
   const fields: Record<string, string> = {}
+  let duplicateField: string | undefined
   let currentKey: string | null = null
   let currentVal: string[] = []
 
   const flush = () => {
     if (currentKey) {
+      if (Object.hasOwn(fields, currentKey)) duplicateField ??= currentKey
       fields[currentKey] = currentVal
         .join("\n")
         .replace(/^\s*\|\s*\n?/, "")
@@ -44,6 +46,7 @@ export function parseFrontMatter(text: string): FrontMatter | null {
   flush()
 
   return {
+    ...(duplicateField ? { duplicateField } : {}),
     status: fields.status,
     phase_count: fields.phase_count,
     verdict: fields.verdict,

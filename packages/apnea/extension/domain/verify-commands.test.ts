@@ -48,6 +48,27 @@ describe("extractVerifyBlocks", () => {
     ).toEqual([{ interpreter: "bash", source: script }])
   })
 
+  for (const prefix of [
+    "> > ",
+    "> 1. ",
+    ">  - > ",
+    " ",
+    "  ",
+    "   ",
+    "**Checks**\n> ",
+  ]) {
+    test(`a passing check cannot hide a nested failure after ${JSON.stringify(prefix)}`, () => {
+      const text =
+        "## Verify commands\n~~~sh\ntrue\n~~~\n" +
+        prefix +
+        "~~~sh\n" +
+        prefix +
+        "false\n" +
+        prefix +
+        "~~~"
+      expect(extractVerifyBlocks(text, "section")).toEqual([])
+    })
+  }
   test("preserves a fenced script exactly", () => {
     const source = `verify_file() {
   local expected="hello world"

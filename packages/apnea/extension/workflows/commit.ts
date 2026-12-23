@@ -124,6 +124,10 @@ export const commitWorkflow = (
       return yield* requireFreshReview(
         "The review artifact changed or disappeared.",
       )
+    if (fm?.duplicateField)
+      return yield* requireFreshReview(
+        `The review repeats the ${fm.duplicateField} field.`,
+      )
     const verdict = asVerdict(fm?.verdict)
     if (verdict !== "APPROVED") {
       return yield* new GateRefused({
