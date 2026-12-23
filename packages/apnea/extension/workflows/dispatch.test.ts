@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing"
 import { describe, expect, test } from "bun:test"
 import { statePath } from "../domain/paths.ts"
 import type { ApneaConfig, RunState } from "../domain/types.ts"
-import { HerdrError, toToolResult } from "../errors.ts"
+import { HerdrError, VcsError, toToolResult } from "../errors.ts"
 import { expectFailure } from "../test/expect-failure.ts"
 import { fakeConfigLayer } from "../test/fake-config.ts"
 import { makeFakeFileSystem } from "../test/fake-file-system.ts"
@@ -284,6 +284,37 @@ describe("dispatchWorkflow (fake layers)", () => {
     )
   }
 
+  itEffect(
+    "a rejected untracked tree must not be staged before the byte limit check",
+    () => {
+      const pkg = ".apnea/artifacts/phase-01/round-1/phase-package.md"
+      const fs = seedFs(
+        baseState({
+          step: "code_review",
+          vcs: "git",
+          current_phase_package: pkg,
+        }),
+        { [`${ROOT}/${pkg}`]: "phase" },
+      )
+      const { layer, vcs } = layerOf(fs, {
+        vcs: {
+          treeCheck: Effect.fail(
+            new VcsError({
+              message: "untracked fingerprint byte limit exceeded",
+            }),
+          ),
+        },
+      })
+      return Effect.gen(function* () {
+        const result = yield* Effect.result(
+          dispatchWorkflow({ kind: "code_review" }, ROOT),
+        )
+        expectFailure(result, "VcsError")
+        expect(vcs.reviewChecks).toHaveLength(0)
+        expect(savedState(fs).pending_artifact).toBeNull()
+      }).pipe(Effect.provide(layer))
+    },
+  )
   itEffect("wrong step → IllegalTool", () => {
     const fsFake = seedFs(baseState({ step: "committing" }))
     const { layer } = layerOf(fsFake)

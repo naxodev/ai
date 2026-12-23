@@ -30,6 +30,7 @@ import {
   Vcs,
   VcsLive,
   EMPTY_JJ_DIFF_FINGERPRINT,
+  UNTRACKED_FINGERPRINT_MAX_BYTES,
   filterAppPaths,
   fingerprintUntrackedFiles,
   gitCompleteWithCommand,
@@ -671,6 +672,38 @@ describe("Vcs repository safety", () => {
     },
   )
 
+  test("a late oversized file cannot launch a Git clean filter during review or preparation", async () => {
+    const root = makeProject()
+    command(root, "git", ["init", "-q"])
+    command(root, "git", [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.org",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "base",
+    ])
+    command(root, "git", [
+      "config",
+      "filter.check.clean",
+      "echo started > filter-ran && exit 1",
+    ])
+    command(root, "git", ["config", "filter.check.required", "true"])
+    writeFileSync(path.join(root, ".gitattributes"), "large.bin filter=check\n")
+    const fd = openSync(path.join(root, "large.bin"), "w")
+    try {
+      writeSync(fd, Buffer.from("x"), 0, 1, UNTRACKED_FINGERPRINT_MAX_BYTES)
+    } finally {
+      closeSync(fd)
+    }
+    await expect(
+      realVcs(Effect.flatMap(Vcs, (v) => v.reviewFingerprint(root, "git"))),
+    ).rejects.toThrow("byte limit")
+    await expect(gitPrepare(root)).rejects.toThrow("byte limit")
+    expect(existsSync(path.join(root, "filter-ran"))).toBe(false)
+  })
   test("bounds aggregate untracked bytes", async () => {
     const root = makeProject()
     writeFileSync(path.join(root, "too-large.txt"), "12345")
@@ -1189,7 +1222,16 @@ describe("Vcs repository safety", () => {
       return commandResult(cwd, bin, args, env)
     }
     const preparedInjected = await Effect.runPromise(
-      gitPrepareWithCommand(root, "must not move", syncCommandRunner(injected)),
+      gitPrepareWithCommand(
+        root,
+        "must not move",
+        syncCommandRunner(injected),
+        (bin, args, cwd, env) =>
+          Effect.sync(() => {
+            const result = injected(bin, args, cwd, env)
+            return { ...result, stdout: Buffer.from(result.stdout) }
+          }),
+      ),
     )
     await expect(
       Effect.runPromise(

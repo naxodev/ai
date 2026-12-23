@@ -18,6 +18,7 @@ export type FakeVcsOptions = {
   detect?: VcsBackend | null
   dirty?: boolean
   fingerprint?: string
+  treeCheck?: Effect.Effect<string, VcsError>
   verify?: { ok: boolean; log: string }
   /** Detail returned by completeCommit (defaults to "<backend> commit fake"). */
   commitDetail?: string
@@ -39,6 +40,7 @@ export type FakeVcsOptions = {
 }
 
 export type FakeVcsRecorder = {
+  reviewChecks: VcsBackend[]
   prepares: Array<{ root: string; vcs: VcsBackend; message: string }>
   completions: Array<{ root: string; vcs: VcsBackend; pending: PendingCommit }>
   bookmarks: Array<{ root: string; slug: string; committedId: string }>
@@ -79,6 +81,7 @@ export function fakeVcsLayer(opts: FakeVcsOptions = {}): {
 } {
   const recorder: FakeVcsRecorder = {
     prepares: [],
+    reviewChecks: [],
     completions: [],
     bookmarks: [],
     verifyRuns: [],
@@ -102,9 +105,14 @@ export function fakeVcsLayer(opts: FakeVcsOptions = {}): {
       }),
 
     treeFingerprint: (_root, _vcs) =>
+      opts.treeCheck ??
       Effect.succeed(opts.fingerprint ?? (opts.dirty ? "M src/x.ts" : "")),
 
-    reviewFingerprint: (_root, vcs) => Effect.succeed(fakeChange(vcs)),
+    reviewFingerprint: (_root, vcs) =>
+      Effect.sync(() => {
+        recorder.reviewChecks.push(vcs)
+        return fakeChange(vcs)
+      }),
     ensureGitBranch: (root, slug) =>
       Effect.gen(function* () {
         recorder.ensureBranches.push({ root, slug })

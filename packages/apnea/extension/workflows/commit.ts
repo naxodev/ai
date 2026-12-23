@@ -210,8 +210,11 @@ export const commitWorkflow = (
       params.message?.trim() ||
       `feat: apnea phase ${state.phase_index} (${state.slug})`
 
-    // Check again before jj can describe a working copy changed by a verify command.
-    if ((yield* vcs.reviewFingerprint(root, state.vcs)) !== approval.change)
+    // Git prepares an isolated tree. Check Jujutsu before describe mutates the working copy.
+    if (
+      state.vcs === "jj" &&
+      (yield* vcs.reviewFingerprint(root, state.vcs)) !== approval.change
+    )
       return yield* requireFreshReview(
         "Verification changed the reviewed files or their base.",
       )

@@ -298,6 +298,8 @@ echo unreachable
             "review_inputs",
           )
           expect(context.vcs.completions).toHaveLength(0)
+          // The isolated Git tree is the post-verification check. Jujutsu also checks before describe.
+          expect(context.vcs.reviewChecks).toHaveLength(vcs === "git" ? 1 : 2)
           expect((yield* (yield* RunStore).require(ROOT)).step).toBe(
             "code_review",
           )

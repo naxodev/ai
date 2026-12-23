@@ -21,7 +21,7 @@ import {
   type AppError,
 } from "../errors.ts"
 import type { FrontMatter } from "../domain/types.ts"
-import { ok, type ToolResult } from "../result.ts"
+import type { ToolResult } from "../result.ts"
 import {
   validateArtifactCompletion,
   type AcceptedArtifactCompletion,
@@ -295,6 +295,40 @@ export const waitWorkflow = (
           : null
       })
 
+    let lastStatus = "waiting"
+    const pendingResult = (now: number) => {
+      const elapsed = Math.round((now - dispatchedAt) / 1000)
+      const remaining = Math.max(
+        0,
+        Math.round(((state.pending_deadline_ms ?? budgetEnd) - now) / 1000),
+      )
+      return guidedResult(
+        state,
+        `still waiting for ${pendingArtifact} (${elapsed}s elapsed, ${remaining}s before timeout)`,
+        {
+          pending: true,
+          artifact: pendingArtifact,
+          elapsed_s: elapsed,
+          remaining_s: remaining,
+          last_agent_status: lastStatus,
+        },
+      )
+    }
+
+    // Interrupt only read-only checks. Once advancement starts the state save must finish.
+    const withinBudget = <A>(check: Effect.Effect<A, AppError>) =>
+      Effect.gen(function* () {
+        const remaining = budgetEnd - (yield* Clock.currentTimeMillis)
+        if (remaining <= 0) return Option.none<A>()
+        const result = yield* Effect.raceFirst(
+          Effect.map(check, Option.some),
+          Effect.sleep(remaining).pipe(Effect.as(Option.none<A>())),
+        )
+        return (yield* Clock.currentTimeMillis) >= budgetEnd
+          ? Option.none<A>()
+          : result
+      })
+
     const advanceOnComplete = (
       fm: ReadArtifact,
       completion: AcceptedArtifactCompletion,
@@ -305,7 +339,12 @@ export const waitWorkflow = (
           state.pending_role === "reviewer" &&
           state.reviewer_tree_fingerprint != null
         ) {
-          const now = yield* vcsSvc.treeFingerprint(root, state.vcs)
+          const checked = yield* withinBudget(
+            vcsSvc.treeFingerprint(root, state.vcs),
+          )
+          if (Option.isNone(checked))
+            return pendingResult(yield* Clock.currentTimeMillis)
+          const now = checked.value
           if (now !== state.reviewer_tree_fingerprint) {
             state.last_error = "reviewer dirtied file tree"
             yield* store.save(state, root)
@@ -332,14 +371,18 @@ export const waitWorkflow = (
         if (kind === "code_review") {
           if (state.review_inputs && completion.next === "committing") {
             const pkg = state.current_phase_package
+            const checked = yield* withinBudget(
+              vcsSvc.reviewFingerprint(root, state.vcs),
+            )
+            if (Option.isNone(checked))
+              return pendingResult(yield* Clock.currentTimeMillis)
             if (
               !pkg ||
               artifactFingerprint(
                 pkg,
                 yield* fs.readProjectFile(root, abs(pkg, root)),
               ) !== state.review_inputs.phase_package ||
-              (yield* vcsSvc.reviewFingerprint(root, state.vcs)) !==
-                state.review_inputs.change
+              checked.value !== state.review_inputs.change
             )
               return yield* new GateRefused({
                 gate: "reviewer_clean_tree",
@@ -386,7 +429,6 @@ export const waitWorkflow = (
         )
       })
 
-    let lastStatus = "waiting"
     /**
      * Both counters below are per-call on purpose. They measure a duration
      * by polling, and `minBudgetFor` guarantees this call is long enough to
@@ -597,21 +639,7 @@ export const waitWorkflow = (
           }
         }
 
-        if (now >= budgetEnd && now < deadline) {
-          const elapsed = Math.round((now - dispatchedAt) / 1000)
-          const remaining = Math.round((deadline - now) / 1000)
-          return ok(
-            `still waiting for ${pendingArtifact} (${elapsed}s elapsed, ${remaining}s before timeout)`,
-            {
-              pending: true,
-              artifact: pendingArtifact,
-              elapsed_s: elapsed,
-              remaining_s: remaining,
-              last_agent_status: lastStatus,
-            },
-            ["workflow_wait"],
-          )
-        }
+        if (now >= budgetEnd && now < deadline) return pendingResult(now)
 
         if (now >= deadline) {
           // Still working: extend once.

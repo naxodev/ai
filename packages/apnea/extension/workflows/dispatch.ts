@@ -593,6 +593,14 @@ export const dispatchWorkflow = (
       roleCmd,
     ])
 
+    // Apply the untracked-file limit before creating an isolated Git index.
+    if (role === "reviewer") {
+      state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
+        root,
+        state.vcs,
+      )
+    }
+
     if (params.kind === "code_review") {
       if (
         !packageDigest &&
@@ -617,12 +625,6 @@ export const dispatchWorkflow = (
         }
         state.review_inputs = { phase_package: packageDigest, change }
       }
-    }
-    if (role === "reviewer") {
-      state.reviewer_tree_fingerprint = yield* vcsSvc.treeFingerprint(
-        root,
-        state.vcs,
-      )
     }
 
     // clear-before-dispatch

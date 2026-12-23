@@ -1155,6 +1155,49 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
   )
 
   itEffect(
+    "a slow review check yields a resumable wait before the host kills the call",
+    () => {
+      const review = ".apnea/artifacts/plan-review/round-1.md"
+      const fs = seedFs(
+        baseState({
+          step: "plan_review",
+          pending_artifact: review,
+          pending_role: "reviewer",
+          reviewer_tree_fingerprint: "reviewed",
+        }),
+        {
+          [`${ROOT}/${review}`]:
+            "---\nstatus: done\nverdict: APPROVED\n---\nReady.",
+        },
+      )
+      let delay = 130_000
+      const { layer } = layerOf(fs, {
+        vcs: {
+          treeCheck: Effect.gen(function* () {
+            yield* Effect.sleep(delay)
+            return "reviewed"
+          }),
+        },
+      })
+      return Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(waitWorkflow({}, ROOT))
+        yield* TestClock.adjust(135_000)
+        const result = yield* Fiber.join(fiber)
+        expect(result.data).toMatchObject({
+          pending: true,
+          next: "workflow_wait",
+          elapsed_s: DEFAULT_BUDGET_MS / 1000,
+        })
+        expect(savedState(fs).pending_artifact).toBe(review)
+        delay = 1
+        const retry = yield* Effect.forkChild(waitWorkflow({}, ROOT))
+        yield* TestClock.adjust(10)
+        expect((yield* Fiber.join(retry)).data?.step).toBe("phase_packaging")
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  itEffect(
     "budget spent with deadline remaining reports pending, not timeout",
     () => {
       // Exit code 3 vs 1 depends on this distinction: "call wait again"
@@ -1166,6 +1209,7 @@ describe("waitWorkflow (fake layers + TestClock)", () => {
         expect(r.ok).toBe(true)
         expect(r.data?.pending).toBe(true)
         expect(r.legal_next).toEqual(["workflow_wait"])
+        expect(r.data?.next).toBe("workflow_wait")
       }).pipe(Effect.provide(t.layer))
     },
   )

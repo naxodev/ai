@@ -331,6 +331,15 @@ type FingerprintLimits = {
 export function fingerprintUntrackedFiles(
   root: string,
   files: readonly (string | Buffer)[],
+  limits?: FingerprintLimits,
+) {
+  return scanUntrackedFiles(root, files, "hash", limits)
+}
+
+function scanUntrackedFiles(
+  root: string,
+  files: readonly (string | Buffer)[],
+  mode: "hash" | "preflight",
   limits: FingerprintLimits = {
     maxBytes: UNTRACKED_FINGERPRINT_MAX_BYTES,
     timeoutMs: UNTRACKED_FINGERPRINT_TIMEOUT_MS,
@@ -419,6 +428,10 @@ export function fingerprintUntrackedFiles(
           })
         }
 
+        if (mode === "preflight") {
+          account(before.size)
+          continue
+        }
         let descriptor: number | undefined
         try {
           descriptor = openSync(
@@ -477,6 +490,25 @@ export function fingerprintUntrackedFiles(
   })
 }
 
+function gitUntrackedFiles(root: string, run: VcsRawCommandRunner) {
+  return requireRawCommand(
+    run(
+      "git",
+      [
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+        ...APNEA_ICASE_EXCLUDES,
+      ],
+      root,
+    ),
+    "git ls-files --others",
+  ).pipe(Effect.map((r) => splitNullBuffers(r.stdout)))
+}
+
 export function treeFingerprintWithCommand(
   root: string,
   vcs: VcsBackend,
@@ -513,17 +545,9 @@ export function treeFingerprintWithCommand(
       ),
       "git diff",
     )
-    const untracked = yield* requireRawCommand(
-      runRawCommand(
-        "git",
-        ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec],
-        root,
-      ),
-      "git ls-files --others",
-    )
     const untrackedFingerprint = yield* fingerprintUntrackedFiles(
       root,
-      splitNullBuffers(untracked.stdout),
+      yield* gitUntrackedFiles(root, runRawCommand),
     )
     if (
       staged.stdout.length === 0 &&
@@ -791,9 +815,10 @@ export function gitPrepareWithCommand(
   root: string,
   message: string,
   runCommand: VcsCommandRunner,
+  runRaw: VcsRawCommandRunner,
 ): Effect.Effect<PreparedCommit, VcsError> {
   return Effect.gen(function* () {
-    const candidate = yield* gitCandidate(root, runCommand)
+    const candidate = yield* gitCandidate(root, runCommand, runRaw)
     const id = randomUUID()
     return { ...candidate, id, message: withTransactionTrailer(message, id) }
   })
@@ -802,6 +827,7 @@ export function gitPrepareWithCommand(
 function gitCandidate(
   root: string,
   runCommand: VcsCommandRunner,
+  runRaw: VcsRawCommandRunner,
 ): Effect.Effect<GitCandidate, VcsError> {
   return Effect.gen(function* () {
     yield* rejectCaseFoldedApneaAlias(root)
@@ -835,6 +861,13 @@ function gitCandidate(
         command: "git symbolic-ref -q HEAD",
       })
     }
+    // Files can appear after review, including during verification. Check their
+    // sizes before git add can invoke clean filters or write blobs.
+    yield* scanUntrackedFiles(
+      root,
+      yield* gitUntrackedFiles(root, runRaw),
+      "preflight",
+    )
     const temporary = yield* Effect.acquireRelease(
       Effect.try({
         try: () => mkdtempSync(path.join(tmpdir(), "apnea-index-")),
@@ -884,7 +917,7 @@ function gitCandidate(
     const treeRuntime = yield* requireCommand(
       runCommand(
         "git",
-        ["ls-tree", "-r", "--name-only", "-z", tree.stdout.trim()],
+        ["ls-tree", "--name-only", "-z", tree.stdout.trim()],
         root,
       ),
       "git ls-tree isolated tree",
@@ -893,7 +926,7 @@ function gitCandidate(
       treeRuntime.stdout
         .split("\0")
         .filter(Boolean)
-        .some((file) => file.split("/", 1)[0]!.toLowerCase() === ".apnea")
+        .some((file) => file.toLowerCase() === ".apnea")
     ) {
       return yield* new VcsError({
         message: "refusing commit: written tree contains .apnea",
@@ -1582,7 +1615,7 @@ export const VcsLive = Layer.effect(
     ): Effect.Effect<PreparedCommit, VcsError> => {
       return vcs === "jj"
         ? jjPrepareWithCommand(root, message, run)
-        : gitPrepareWithCommand(root, message, run)
+        : gitPrepareWithCommand(root, message, run, runRaw)
     }
 
     const completeCommit = (
@@ -1655,9 +1688,10 @@ export const VcsLive = Layer.effect(
       isDirty,
       treeFingerprint,
       reviewFingerprint: (root, vcs) =>
-        (vcs === "git" ? gitCandidate(root, run) : jjCandidate(root, run)).pipe(
-          Effect.map(changeFingerprint),
-        ),
+        (vcs === "git"
+          ? gitCandidate(root, run, runRaw)
+          : jjCandidate(root, run)
+        ).pipe(Effect.map(changeFingerprint)),
       ensureGitBranch,
       prepareCommit,
       completeCommit,
