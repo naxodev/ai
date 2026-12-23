@@ -12,6 +12,8 @@ The [stable CLI source catalog](https://github.com/anomalyco/opencode/blob/v2.6.
 
 ## OpenCode 2.6.7 host update
 
+For source installs, pair both music hosts with music-core from the same checkout. The updated hosts use the shared artwork policy and recording identity helpers. Publish music-core first, then raise both host dependency floors before releasing the plugins.
+
 OpenTUI now sends terminal output through a native session. A full queue can reject a transaction without taking any bytes. Keep the text fallback until the renderer accepts a complete transfer. The host smoke records accepted native writes. Use music-player 0.9.0 and Vim 0.7.0 if you stay on OpenCode 2.0.30.
 
 ## OpenCode 2.0.30 host update

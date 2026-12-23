@@ -58,7 +58,7 @@ Apnea executes repository-controlled text through configured agent CLIs and can 
 
 ## Versioning
 
-The required core range comes from the adapter manifest and appears in the validated compatibility metadata. Compatible core patch releases flow through that range. Future incompatible host interface changes require coordinated minor releases of both packages.
+For this source revision, install the adapter and core from the same checkout. Published Apnea 0.3.0 lacks `doctor`, `history`, `finish` and guided resume. Release the core and raise the adapter’s dependency floor before distributing the adapter. The required core range comes from the adapter manifest and appears in the validated compatibility metadata. Compatible core patch releases flow through that range. Future incompatible host interface changes require coordinated minor releases of both packages.
 
 ## Contributing
 
