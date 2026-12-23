@@ -892,7 +892,9 @@ export const dispatchWorkflow = (
     yield* store.save(state, root)
 
     return ok(
-      `dispatched ${params.kind} → ${role} artifact=${artifactRel}`,
+      r.prompt_accepted
+        ? `dispatched ${params.kind} → ${role} artifact=${artifactRel}`
+        : `submitted ${params.kind} → ${role}. Prompt acceptance unconfirmed. Wait for ${artifactRel}.`,
       {
         task: taskRef.task,
         artifact: artifactRel,

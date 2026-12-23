@@ -91,7 +91,11 @@ function processRaw(error: ProcessError): string {
 export function herdrCli(
   processService: ProcessService,
   args: string[],
-  options: { mutation?: boolean; timeoutMs?: number } = {},
+  options: {
+    mutation?: boolean
+    timeoutMs?: number
+    allowEmptyAck?: boolean
+  } = {},
 ): Effect.Effect<HerdrCliResult, HerdrError> {
   const command = shellJoin(["herdr", ...args])
   return Effect.gen(function* () {
@@ -125,6 +129,8 @@ export function herdrCli(
     const raw = `${result.success.stdout}${result.success.stderr}`
     const line = result.success.stdout.trim().split(/\n/).filter(Boolean).pop()
     if (!line) {
+      // Herdr 0.9.3 emits no body on successful pane input commands.
+      if (options.allowEmptyAck) return { ok: true, json: null, raw }
       return yield* new HerdrError({
         message: `${command} returned no JSON output`,
         command,
@@ -361,12 +367,12 @@ function paneRun(
   processService: ProcessService,
   paneId: string,
   command: string,
-): Effect.Effect<void, HerdrError> {
+): Effect.Effect<"silent" | "json", HerdrError> {
   return Effect.gen(function* () {
     const r = yield* herdrCli(
       processService,
       ["pane", "run", paneId, command],
-      { mutation: true },
+      { mutation: true, allowEmptyAck: true },
     )
     if (!r.ok) {
       return yield* new HerdrError({
@@ -374,6 +380,7 @@ function paneRun(
         command: "herdr pane run",
       })
     }
+    return r.json === null ? "silent" : "json"
   })
 }
 
@@ -388,7 +395,7 @@ function paneSendKeys(
     const r = yield* herdrCli(
       processService,
       ["pane", "send-keys", paneId, ...keys],
-      { mutation: true },
+      { mutation: true, allowEmptyAck: true },
     )
     if (!r.ok) {
       return yield* new HerdrError({
@@ -514,18 +521,20 @@ function waitAgentReady(
   processService: ProcessService,
   paneId: string,
   timeoutMs = 90_000,
-): Effect.Effect<string | undefined, HerdrError> {
+): Effect.Effect<void, HerdrError> {
   return Effect.gen(function* () {
     // Prefer Herdr's blocking wait (does not freeze our caller if we use it
     // only for short readiness; dispatch is already a tool call).
     const r = yield* herdrCli(
       processService,
       [
+        "agent",
         "wait",
-        "agent-status",
         paneId,
-        "--status",
+        "--until",
         "idle",
+        "--until",
+        "done",
         "--timeout",
         String(timeoutMs),
       ],
@@ -533,7 +542,7 @@ function waitAgentReady(
     )
     if (r.ok) {
       const s = (yield* paneGet(processService, paneId)).agent_status
-      if (s === "idle" || s === "done") return s
+      if (s === "idle" || s === "done") return
     }
     // fall back: poll (done also counts as ready). Clock, not Date.now(): the
     // sleep below is virtualized under TestClock, so a wall-clock deadline
@@ -542,10 +551,15 @@ function waitAgentReady(
       (yield* Clock.currentTimeMillis) + Math.min(timeoutMs, 30_000)
     while ((yield* Clock.currentTimeMillis) < deadline) {
       const s = (yield* paneGet(processService, paneId)).agent_status
-      if (s === "idle" || s === "done") return s
+      if (s === "idle" || s === "done") return
       yield* Effect.sleep(500)
     }
-    return (yield* paneGet(processService, paneId)).agent_status
+    const last = (yield* paneGet(processService, paneId)).agent_status
+    if (last === "idle" || last === "done") return
+    return yield* new HerdrError({
+      message: `Role in pane ${paneId} never reported ready. No task prompt was sent.`,
+      command: "herdr pane get",
+    })
   })
 }
 
@@ -568,7 +582,7 @@ function livePromptProbes(
     status: () =>
       Effect.map(paneGet(processService, paneId), (info) => info.agent_status),
     sendKeys: (keys) => paneSendKeys(processService, paneId, keys),
-    run: (text) => paneRun(processService, paneId, text),
+    run: (text) => Effect.asVoid(paneRun(processService, paneId, text)),
   }
 }
 
@@ -584,6 +598,7 @@ export function ensurePromptSubmitted(
   opts?: {
     settleMs?: number
     workingWaitMs?: number
+    observeOnly?: boolean
     probes?: PromptProbes
     processService?: ProcessService
   },
@@ -629,6 +644,11 @@ export function ensurePromptSubmitted(
     if (status === "working" || status === "blocked") {
       return { accepted: true, attempts, last_status: status }
     }
+
+    // A silent input acknowledgement gives no evidence that a second Enter or
+    // pointer is safe. Keep the dispatched artifact pending for workflow_wait.
+    if (opts?.observeOnly)
+      return { accepted: false, attempts, last_status: status }
 
     // Paste often lands without submit — Enter alone recovers Claude;
     // Escape first exits pi-vim INSERT so Enter can actually submit.
@@ -830,15 +850,15 @@ function runInteractivePromptImpl(
 
     const ready = yield* Effect.result(
       Effect.gen(function* () {
-        if (!acquired.reused) {
-          yield* waitAgentReady(processService, acquired.pane_id, 90_000)
-          // Some harnesses accept input before status settles.
-        } else {
-          const st = (yield* paneGet(processService, acquired.pane_id))
-            .agent_status
-          if (st !== "idle" && st !== "done") {
-            yield* waitAgentReady(processService, acquired.pane_id, 30_000)
-          }
+        const current = acquired.reused
+          ? (yield* paneGet(processService, acquired.pane_id)).agent_status
+          : undefined
+        if (current !== "idle" && current !== "done") {
+          yield* waitAgentReady(
+            processService,
+            acquired.pane_id,
+            acquired.reused ? 30_000 : 90_000,
+          )
         }
 
         const beforePrompt =
@@ -870,9 +890,10 @@ function runInteractivePromptImpl(
     // then confirm the agent actually started — do not trust fire-and-forget.
     const submitted = yield* Effect.result(
       Effect.gen(function* () {
-        yield* paneRun(processService, acquired.pane_id, prompt)
+        const ack = yield* paneRun(processService, acquired.pane_id, prompt)
         return yield* ensurePromptSubmitted(acquired.pane_id, prompt, {
           processService,
+          observeOnly: ack === "silent",
         })
       }),
     )
@@ -916,7 +937,8 @@ export const makeHerdrLive = (hostAdapter: ApneaHostAdapter) =>
         requestPaneClose: (paneId) =>
           requestPaneClose(processService, paneId, process.env.HERDR_PANE_ID),
 
-        paneRun: (paneId, command) => paneRun(processService, paneId, command),
+        paneRun: (paneId, command) =>
+          Effect.asVoid(paneRun(processService, paneId, command)),
 
         paneReadRecent: (paneId) => paneReadRecent(processService, paneId),
 

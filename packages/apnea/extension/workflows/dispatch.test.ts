@@ -1852,6 +1852,74 @@ describe("dispatchWorkflow — brief resolution", () => {
 })
 
 describe("dispatchWorkflow through the real Herdr adapter", () => {
+  for (const outcome of ["working", "idle", "shell"] as const) {
+    itEffect(`Herdr 0.9.3 silent input acknowledgments: ${outcome}`, () => {
+      const f = seedFs(baseState())
+      const input: string[] = []
+      const closed: string[] = []
+      let launched = false
+      let sent = false
+      const transport: ProcessService = {
+        runRaw: () => Effect.die("unexpected raw command"),
+        run: ({ args = [] }) =>
+          Effect.sync(() => {
+            if (args[0] === "pane" && args[1] === "run") {
+              const text = args[3]!
+              input.push(text)
+              if (text.startsWith("You are the planner.")) sent = true
+              else launched = true
+              return { exitCode: 0, stdout: "", stderr: "" }
+            }
+            if (args[1] === "send-keys")
+              throw Error("Never replay uncertain input")
+            if (args[1] === "close") closed.push(args[2]!)
+            const status =
+              launched && outcome === "shell"
+                ? "unknown"
+                : sent && outcome === "working"
+                  ? "working"
+                  : "idle"
+            const data =
+              args[1] === "layout"
+                ? { layout: { panes: [] } }
+                : { pane: { pane_id: "fixture", agent_status: status } }
+            return { exitCode: 0, stdout: JSON.stringify(data), stderr: "" }
+          }),
+      }
+      return withHerdrEnvironment(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            Effect.result(dispatchWorkflow({ kind: "plan" }, ROOT)),
+          )
+          yield* TestClock.adjust(120_000)
+          const result = yield* Fiber.join(fiber)
+          if (outcome === "shell") {
+            expect(expectFailure(result, "HerdrError").message).toContain(
+              "never reported ready",
+            )
+            expect(closed).toEqual(["fixture"])
+            expect(sent).toBe(false)
+            expect(savedState(f).pending_artifact).toBeNull()
+          } else {
+            if (Result.isFailure(result)) throw result.failure
+            expect(
+              input.filter((text) => text.startsWith("You are the planner.")),
+            ).toHaveLength(1)
+            expect(result.success.data?.launch).toMatchObject({
+              prompt_accepted: outcome === "working",
+              prompt_attempts: 1,
+            })
+            if (outcome === "idle")
+              expect(result.success.ok && result.success.message).toContain(
+                "acceptance unconfirmed",
+              )
+            expect(savedState(f).pending_pane_id).toBe("fixture")
+            expect(closed).toEqual([])
+          }
+        }).pipe(Effect.provide(liveHerdrLayer(f, transport))),
+      )
+    })
+  }
   for (const failure of [null, "persistence", "split"] as const) {
     itEffect(
       failure
