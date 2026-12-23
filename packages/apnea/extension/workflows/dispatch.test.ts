@@ -12,7 +12,7 @@ import { fakeHerdrLayer } from "../test/fake-herdr.ts"
 import { fakeVcsLayer } from "../test/fake-vcs.ts"
 import { itEffect } from "../test/it-effect.ts"
 import { RunStoreLive } from "../services/run-store.ts"
-import { HerdrLive } from "../services/herdr.ts"
+import { HerdrLive, makeHerdrLive } from "../services/herdr.ts"
 import {
   Process,
   ProcessExitError,
@@ -84,12 +84,13 @@ const INTERACTIVE_CFG: ApneaConfig = {
 function liveHerdrLayer(
   fakeFs: ReturnType<typeof makeFakeFileSystem>,
   processService: ProcessService,
+  herdr = HerdrLive,
 ) {
   return Layer.mergeAll(
     Layer.provideMerge(RunStoreLive, fakeFs.layer),
     fakeConfigLayer(INTERACTIVE_CFG),
     fakeVcsLayer().layer,
-    HerdrLive.pipe(
+    herdr.pipe(
       Layer.provide(Layer.succeed(Process, Process.of(processService))),
     ),
     TestClock.layer(),
@@ -1954,7 +1955,12 @@ describe("dispatchWorkflow — brief resolution", () => {
 })
 
 describe("dispatchWorkflow through the real Herdr adapter", () => {
-  for (const outcome of ["working", "idle", "shell"] as const) {
+  for (const outcome of [
+    "working",
+    "idle",
+    "shell",
+    "blocked after preparation",
+  ] as const) {
     itEffect(`Herdr 0.9.3 silent input acknowledgments: ${outcome}`, () => {
       const f = seedFs(baseState())
       const input: string[] = []
@@ -1976,11 +1982,14 @@ describe("dispatchWorkflow through the real Herdr adapter", () => {
               throw Error("Never replay uncertain input")
             if (args[1] === "close") closed.push(args[2]!)
             const status =
-              launched && outcome === "shell"
-                ? "unknown"
-                : sent && outcome === "working"
-                  ? "working"
-                  : "idle"
+              input.includes("/vimmode off") &&
+              outcome === "blocked after preparation"
+                ? "blocked"
+                : launched && outcome === "shell"
+                  ? "unknown"
+                  : sent && outcome === "working"
+                    ? "working"
+                    : "idle"
             const data =
               args[1] === "layout"
                 ? { layout: { panes: [] } }
@@ -1995,7 +2004,7 @@ describe("dispatchWorkflow through the real Herdr adapter", () => {
           )
           yield* TestClock.adjust(120_000)
           const result = yield* Fiber.join(fiber)
-          if (outcome === "shell") {
+          if (outcome === "shell" || outcome === "blocked after preparation") {
             expect(expectFailure(result, "HerdrError").message).toContain(
               "never reported ready",
             )
@@ -2018,7 +2027,19 @@ describe("dispatchWorkflow through the real Herdr adapter", () => {
             expect(savedState(f).pending_pane_id).toBe("fixture")
             expect(closed).toEqual([])
           }
-        }).pipe(Effect.provide(liveHerdrLayer(f, transport))),
+        }).pipe(
+          Effect.provide(
+            liveHerdrLayer(
+              f,
+              transport,
+              outcome === "blocked after preparation"
+                ? makeHerdrLive({
+                    beforeInteractivePrompt: () => "/vimmode off",
+                  })
+                : HerdrLive,
+            ),
+          ),
+        ),
       )
     })
   }

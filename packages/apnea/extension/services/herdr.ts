@@ -873,12 +873,12 @@ function runInteractivePromptImpl(
         const beforePrompt =
           hostAdapter.beforeInteractivePrompt?.(interactiveCmd)
         if (beforePrompt) {
-          // Host preparation is best-effort; command wrapping is the primary guard.
-          yield* Effect.gen(function* () {
-            yield* paneRun(processService, acquired.pane_id, beforePrompt)
-            yield* waitAgentReady(processService, acquired.pane_id, 5_000)
-            yield* Effect.sleep(300)
-          }).pipe(Effect.ignore)
+          // The host command is optional. It may leave the pane busy or blocked.
+          yield* paneRun(processService, acquired.pane_id, beforePrompt).pipe(
+            Effect.ignore,
+          )
+          yield* Effect.sleep(300)
+          yield* waitAgentReady(processService, acquired.pane_id, 5_000)
         }
       }),
     )
