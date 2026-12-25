@@ -64,14 +64,14 @@
     "pngjs": "^7.0.0"
   },
   "peerDependencies": {
-    "@opentui/core": "0.9.18",
-    "@opentui/solid": "0.9.18"
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",
-    "@opentui/core": "0.9.18",
-    "@opentui/solid": "0.9.18",
-    "solid-js": "1.9.17",
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19",
+    "solid-js": "2.0.6",
     "@opencode/theme": "2.6.7",
     "@types/bun": "^1.4.3",
     "@types/pngjs": "^6.0.5",
